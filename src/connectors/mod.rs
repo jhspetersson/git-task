@@ -71,7 +71,9 @@ pub trait RemoteConnector {
         local == remote
     }
 
-    fn list_remote_tasks(&self, user: &String, repo: &String, with_comments: bool, with_labels: bool, limit: Option<usize>, state: RemoteTaskState, task_statuses: &Vec<String>) -> Result<Vec<Task>, String>;
+    /// With `with_subtasks`, a connector that learns the subtasks while listing sets them
+    /// on the tasks; a task returned without subtasks gets them from `list_remote_subtasks`.
+    fn list_remote_tasks(&self, user: &String, repo: &String, with_comments: bool, with_labels: bool, with_subtasks: bool, limit: Option<usize>, state: RemoteTaskState, task_statuses: &Vec<String>) -> Result<Vec<Task>, String>;
     fn get_remote_task(&self, user: &String, repo: &String, task_id: &String, with_comments: bool, with_labels: bool, task_statuses: &Vec<String>) -> Result<Option<Task>, String>;
     fn create_remote_task(&self, user: &String, repo: &String, task: &Task) -> Result<String, String>;
     fn create_remote_comment(&self, user: &String, repo: &String, task_id: &String, comment: &Comment) -> Result<String, String>;

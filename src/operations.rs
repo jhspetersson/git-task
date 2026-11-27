@@ -479,7 +479,7 @@ fn pull_targets(
         let fetch_subtasks = !no_subtasks && connector.supports_subtasks();
         let fetch_labels = !no_labels && connector.supports_labels();
 
-        match connector.list_remote_tasks(&user, &repo, !no_comments, fetch_labels, remaining, state.clone(), task_statuses) {
+        match connector.list_remote_tasks(&user, &repo, !no_comments, fetch_labels, fetch_subtasks, remaining, state.clone(), task_statuses) {
             Ok(tasks) => {
                 let tasks: Vec<Task> = match remaining {
                     Some(budget) => tasks.into_iter().take(budget).collect(),
@@ -494,7 +494,7 @@ fn pull_targets(
                     let mut to_write = vec![];
                     for mut task in tasks {
                         let task_id = task.get_id().unwrap();
-                        if fetch_subtasks {
+                        if fetch_subtasks && task.get_subtasks().is_none() {
                             match connector.list_remote_subtasks(&user, &repo, &task_id, task_statuses) {
                                 Ok(subtasks) => task.set_subtasks(subtasks),
                                 Err(e) => {
@@ -2146,7 +2146,7 @@ mod tests {
     impl RemoteConnector for FakeConnector {
         fn type_name(&self) -> &str { "fake" }
         fn supports_remote(&self, _url: &str) -> Option<(String, String)> { None }
-        fn list_remote_tasks(&self, _: &String, repo: &String, _: bool, _: bool, limit: Option<usize>, _: RemoteTaskState, _: &Vec<String>) -> Result<Vec<Task>, String> {
+        fn list_remote_tasks(&self, _: &String, repo: &String, _: bool, _: bool, _: bool, limit: Option<usize>, _: RemoteTaskState, _: &Vec<String>) -> Result<Vec<Task>, String> {
             self.list_limits.lock().unwrap().push((repo.clone(), limit));
             let tasks = self.remote_tasks.lock().unwrap().get(repo).cloned().unwrap_or_default();
             Ok(match limit {

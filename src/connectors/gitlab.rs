@@ -73,6 +73,7 @@ impl RemoteConnector for GitlabRemoteConnector {
         repo: &String,
         with_comments: bool,
         with_labels: bool,
+        _with_subtasks: bool,
         limit: Option<usize>,
         state: RemoteTaskState,
         task_statuses: &Vec<String>

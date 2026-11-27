@@ -14,6 +14,7 @@
 - Jira and Redmine reuse one HTTP client for all requests
 - Jira field catalog and Redmine status list are fetched once per run
 - Task properties are stored, exported and shown in alphabetical order
+- Jira and Redmine pulls fetch subtasks with the issue list instead of per task
 
 ### Fixed
 

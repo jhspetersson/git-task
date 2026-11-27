@@ -102,6 +102,7 @@ impl RemoteConnector for JiraRemoteConnector {
         project: &String,
         with_comments: bool,
         with_labels: bool,
+        with_subtasks: bool,
         limit: Option<usize>,
         state: RemoteTaskState,
         _task_statuses: &Vec<String>
@@ -123,6 +124,9 @@ impl RemoteConnector for JiraRemoteConnector {
         }
         if with_labels {
             field_list.push("labels".to_string());
+        }
+        if with_subtasks {
+            field_list.push("subtasks".to_string());
         }
         field_list.push("issuetype".to_string());
         field_list.extend(mappings.iter().map(|m| m.field.clone()));
@@ -228,6 +232,10 @@ impl RemoteConnector for JiraRemoteConnector {
                         }).collect();
                         task.set_labels(task_labels);
                     }
+                }
+
+                if with_subtasks {
+                    task.set_subtasks(parse_subtasks(&fields, prefixed));
                 }
 
                 tasks.push(task);
@@ -707,27 +715,7 @@ impl RemoteConnector for JiraRemoteConnector {
                 None,
                 None,
             ).await {
-                Ok(issue) => {
-                    let mut result = vec![];
-                    if let Some(fields) = issue.fields
-                        && let Some(serde_json::Value::Array(subtasks)) = fields.get("subtasks") {
-                            for sub in subtasks {
-                                if let serde_json::Value::Object(sub_obj) = sub {
-                                    let key = sub_obj.get("key").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                                    let (name, status) = match sub_obj.get("fields") {
-                                        Some(serde_json::Value::Object(sub_fields)) => {
-                                            let name = sub_fields.get("summary").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                                            let status = sub_fields.get("status").map(parse_status).unwrap_or_default();
-                                            (name, status)
-                                        }
-                                        _ => (String::new(), String::new()),
-                                    };
-                                    result.push(Subtask::new(Some(issue_key_to_task_id(&key, prefixed)), name, status, HashMap::new()));
-                                }
-                            }
-                        }
-                    Ok(result)
-                },
+                Ok(issue) => Ok(issue.fields.map(|fields| parse_subtasks(&fields, prefixed)).unwrap_or_default()),
                 Err(e) => Err(format!("Failed to list subtasks: {}", e))
             }
         })
@@ -795,6 +783,28 @@ fn get_base_url() -> Option<String> {
     }
 
     Some(result)
+}
+
+/// The sub-tasks listed in the `subtasks` field of an issue.
+fn parse_subtasks(fields: &HashMap<String, serde_json::Value>, prefixed: bool) -> Vec<Subtask> {
+    let mut result = vec![];
+    if let Some(serde_json::Value::Array(subtasks)) = fields.get("subtasks") {
+        for sub in subtasks {
+            if let serde_json::Value::Object(sub_obj) = sub {
+                let key = sub_obj.get("key").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                let (name, status) = match sub_obj.get("fields") {
+                    Some(serde_json::Value::Object(sub_fields)) => {
+                        let name = sub_fields.get("summary").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                        let status = sub_fields.get("status").map(parse_status).unwrap_or_default();
+                        (name, status)
+                    }
+                    _ => (String::new(), String::new()),
+                };
+                result.push(Subtask::new(Some(issue_key_to_task_id(&key, prefixed)), name, status, HashMap::new()));
+            }
+        }
+    }
+    result
 }
 
 /// Holds the HTTP client shared by every call, so that connections are reused.
@@ -1746,6 +1756,26 @@ mod tests {
         insert_custom_properties(&mut pulled, &fields, &mapped);
         assert_eq!(pulled.get("type"), None, "a custom field mapped to `type` keeps the property");
         assert_eq!(local_issue_type(&props(&[("type", "Bug")]), &mapped), None);
+    }
+
+    #[test]
+    fn test_parse_subtasks_reads_the_subtasks_field() {
+        let fields: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "subtasks": [
+                { "key": "ABC-7", "fields": { "summary": "Child", "status": { "name": "In Progress" } } },
+                { "key": "ABC-8", "fields": { "summary": "Other", "status": { "name": "Done" } } },
+            ],
+        })).unwrap();
+
+        let subtasks = parse_subtasks(&fields, false);
+
+        let summary: Vec<(String, String, String)> = subtasks.iter().map(|s| (s.get_id().unwrap(), s.get_name().to_string(), s.get_status().to_string())).collect();
+        assert_eq!(summary, vec![
+            ("7".to_string(), "Child".to_string(), "In Progress".to_string()),
+            ("8".to_string(), "Other".to_string(), "Done".to_string()),
+        ]);
+        assert_eq!(parse_subtasks(&fields, true)[0].get_id().as_deref(), Some("ABC-7"));
+        assert!(parse_subtasks(&HashMap::new(), false).is_empty());
     }
 
     #[test]

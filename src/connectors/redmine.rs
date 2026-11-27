@@ -109,6 +109,7 @@ impl RemoteConnector for RedmineRemoteConnector {
         project: &String,
         with_comments: bool,
         _with_labels: bool,
+        with_subtasks: bool,
         limit: Option<usize>,
         state: RemoteTaskState,
         _task_statuses: &Vec<String>
@@ -148,9 +149,18 @@ impl RemoteConnector for RedmineRemoteConnector {
                 .map_err(|e| e.to_string())?
         };
 
+        let mut subtasks = if with_subtasks {
+            Some(list_subtasks_by_parent(&redmine, &issues.iter().map(|issue| issue.id).collect::<Vec<_>>())?)
+        } else {
+            None
+        };
+
         let mut tasks = Vec::new();
         for issue in issues {
             let mut task = issue_to_task(&issue, mappings.as_deref())?;
+            if let Some(subtasks) = subtasks.as_mut() {
+                task.set_subtasks(subtasks.remove(&issue.id).unwrap_or_default());
+            }
 
             if with_comments {
                 let mut builder = GetIssue::builder();
@@ -386,25 +396,7 @@ impl RemoteConnector for RedmineRemoteConnector {
             .parse::<u64>()
             .map_err(|e| format!("Invalid task id '{}': {}", task_id, e))?;
 
-        let mut builder = ListIssues::builder();
-        builder.parent_id(vec![parent_id]);
-        builder.status_id(IssueStatusFilter::All);
-        let endpoint = builder.build().map_err(|e| e.to_string())?;
-
-        let issues = redmine
-            .json_response_body_all_pages::<_, Issue>(&endpoint)
-            .map_err(|e| e.to_string())?;
-
-        let mut result = vec![];
-        for issue in issues {
-            let name = issue.subject.clone().unwrap_or_default();
-            let status = issue.status.name.clone();
-            let mut props = HashMap::new();
-            props.insert("created".to_string(), issue.created_on.unix_timestamp().to_string());
-            props.insert("author".to_string(), issue.author.name.clone());
-            result.push(Subtask::new(Some(issue.id.to_string()), name, status, props));
-        }
-        Ok(result)
+        Ok(list_subtasks_by_parent(&redmine, &[parent_id])?.remove(&parent_id).unwrap_or_default())
     }
 
     fn create_remote_subtask(&self, domain: &String, _project: &String, task_id: &String, subtask: &Subtask, _is_done: bool) -> Result<String, String> {
@@ -539,6 +531,35 @@ fn find_project_in_listing(redmine: &Redmine, project: &str) -> Result<u64, Stri
         .find(|p| p.identifier.to_lowercase() == lower || p.name.to_lowercase() == lower)
         .map(|p| p.id)
         .ok_or_else(|| format!("Project '{}' not found on Redmine server", project))
+}
+
+/// How many parent issues one subtask request asks about.
+const SUBTASK_PARENTS_PER_REQUEST: usize = 100;
+
+/// The child issues of the given issues, by parent id.
+fn list_subtasks_by_parent(redmine: &Redmine, parent_ids: &[u64]) -> Result<HashMap<u64, Vec<Subtask>>, String> {
+    let mut result: HashMap<u64, Vec<Subtask>> = HashMap::new();
+    for parents in parent_ids.chunks(SUBTASK_PARENTS_PER_REQUEST) {
+        let mut builder = ListIssues::builder();
+        builder.parent_id(parents.to_vec());
+        builder.status_id(IssueStatusFilter::All);
+        let endpoint = builder.build().map_err(|e| e.to_string())?;
+
+        let issues = redmine
+            .json_response_body_all_pages::<_, Issue>(&endpoint)
+            .map_err(|e| e.to_string())?;
+
+        for issue in issues {
+            let Some(parent_id) = issue.parent.as_ref().map(|parent| parent.id) else { continue };
+            let name = issue.subject.clone().unwrap_or_default();
+            let status = issue.status.name.clone();
+            let mut props = HashMap::new();
+            props.insert("created".to_string(), issue.created_on.unix_timestamp().to_string());
+            props.insert("author".to_string(), issue.author.name.clone());
+            result.entry(parent_id).or_default().push(Subtask::new(Some(issue.id.to_string()), name, status, props));
+        }
+    }
+    Ok(result)
 }
 
 /// The HTTP client shared by every call, so that connections are reused.
