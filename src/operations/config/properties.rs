@@ -37,32 +37,53 @@ pub(crate) fn task_config_properties_get(name: String, param: String) -> bool {
 
 pub(crate) fn task_config_properties_set(name: String, param: String, value: String) -> bool {
     let mut prop_manager = PropertyManager::new();
+    let renaming = param.as_str() == "name" && value != name;
+
+    // Tasks are read before the configuration changes, so that a rename which would
+    // overwrite task data is refused without touching anything.
+    let tasks_to_rename = if renaming {
+        match tasks_with_renamed_property(&name, &value) {
+            Ok(tasks) => tasks,
+            Err(e) => return error_message(format!("ERROR: {e}")),
+        }
+    } else {
+        vec![]
+    };
+
     match prop_manager.set_parameter(&name, &param, &value) {
         Ok(_) => {
             println!("{name} {param} has been updated");
 
-            if param.as_str() == "name" && value != name {
-                match gittask::list_tasks() {
-                    Ok(tasks) => {
-                        for mut task in tasks {
-                            if task.has_property(&name) {
-                                let task_prop_value = task.get_property(&name).unwrap().clone();
-                                task.set_property(&value, &task_prop_value);
-                                task.delete_property(&name);
-                                if let Err(e) = gittask::update_task(task) {
-                                    eprintln!("ERROR: {e}");
-                                }
-                            }
-                        }
-                    },
-                    Err(e) => eprintln!("ERROR: {e}")
-                }
+            match gittask::update_tasks(tasks_to_rename) {
+                Ok(updated) => {
+                    for task in updated {
+                        println!("Task ID {} updated", task.get_id().unwrap_or_default());
+                    }
+                    true
+                },
+                Err(e) => error_message(format!("ERROR: {e}")),
             }
-
-            true
         },
         Err(e) => error_message(format!("ERROR: {e}"))
     }
+}
+
+/// The tasks holding property `from`, with it moved to `to`. Fails when a task already
+/// holds `to`, whose value the rename would overwrite.
+fn tasks_with_renamed_property(from: &str, to: &str) -> Result<Vec<gittask::Task>, String> {
+    let mut renamed = vec![];
+    for mut task in gittask::list_tasks()? {
+        let Some(value) = task.get_property(from).cloned() else {
+            continue;
+        };
+        if task.has_property(to) {
+            return Err(format!("Task ID {} already has a property `{to}`, `{from}` can't be renamed to it", task.get_id().unwrap_or_default()));
+        }
+        task.set_property(to, &value);
+        task.delete_property(from);
+        renamed.push(task);
+    }
+    Ok(renamed)
 }
 
 pub(crate) fn task_config_properties_list() -> bool {
@@ -207,6 +228,96 @@ pub(crate) fn task_config_properties_cond_format_clear(name: String) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn task_with(props: &[(&str, &str)]) -> String {
+        let mut task = gittask::Task::new("Test".to_string(), "desc".to_string(), "OPEN".to_string()).unwrap();
+        for (name, value) in props {
+            task.set_property(name, value);
+        }
+        gittask::create_task(task).unwrap().get_id().unwrap()
+    }
+
+    fn tasks_commit(repo: &gittask::testing::TestRepo) -> git2::Oid {
+        let repo = git2::Repository::open(repo.path()).unwrap();
+        repo.find_reference(&gittask::get_ref_path()).unwrap().target().unwrap()
+    }
+
+    #[test]
+    fn test_built_in_properties_cannot_be_renamed() {
+        let _repo = gittask::testing::TestRepo::new();
+        let id = task_with(&[]);
+
+        for built_in in ["name", "description", "created", "author", "id"] {
+            assert!(!task_config_properties_set(built_in.to_string(), "name".to_string(), "renamed".to_string()), "{built_in} must not be renamed");
+        }
+
+        let task = gittask::find_task(&id).unwrap().unwrap();
+        assert_eq!(task.get_property("name").unwrap(), "Test", "tasks must keep their name");
+        assert!(!task.has_property("renamed"));
+        assert!(PropertyManager::new().get_parameter("name", "name").is_some(), "the configuration must stay untouched");
+    }
+
+    #[test]
+    fn test_built_in_properties_can_still_be_restyled() {
+        let _repo = gittask::testing::TestRepo::new();
+        assert!(task_config_properties_set("name".to_string(), "color".to_string(), "Red".to_string()));
+        assert!(task_config_properties_set("name".to_string(), "name".to_string(), "name".to_string()), "renaming to the same name is a no-op");
+    }
+
+    #[test]
+    fn test_property_cannot_be_renamed_to_a_built_in_name() {
+        let _repo = gittask::testing::TestRepo::new();
+        let id = task_with(&[("priority", "high")]);
+        assert!(task_config_properties_add("priority".to_string(), "string".to_string(), "Red".to_string(), None, None, None));
+
+        for target in ["status", "name", "Status", "labels", "id", "project_id", " "] {
+            assert!(!task_config_properties_set("priority".to_string(), "name".to_string(), target.to_string()), "{target:?} must be refused as a new name");
+        }
+
+        let task = gittask::find_task(&id).unwrap().unwrap();
+        assert_eq!(task.get_property("status").unwrap(), "OPEN", "the status must not be overwritten");
+        assert_eq!(task.get_property("priority").unwrap(), "high");
+    }
+
+    #[test]
+    fn test_rename_property_updates_tasks_in_a_single_commit() {
+        let repo = gittask::testing::TestRepo::new();
+        let first = task_with(&[("priority", "high")]);
+        let second = task_with(&[("priority", "low")]);
+        let untouched = task_with(&[]);
+        assert!(task_config_properties_add("priority".to_string(), "string".to_string(), "Red".to_string(), None, None, None));
+        let before = tasks_commit(&repo);
+
+        assert!(task_config_properties_set("priority".to_string(), "name".to_string(), "prio".to_string()));
+
+        for (id, value) in [(&first, "high"), (&second, "low")] {
+            let task = gittask::find_task(id).unwrap().unwrap();
+            assert_eq!(task.get_property("prio").unwrap(), value);
+            assert!(!task.has_property("priority"));
+        }
+        assert!(!gittask::find_task(&untouched).unwrap().unwrap().has_property("prio"));
+        let git_repo = git2::Repository::open(repo.path()).unwrap();
+        let after = git_repo.find_commit(tasks_commit(&repo)).unwrap();
+        assert_eq!(after.parent_id(0).unwrap(), before, "all tasks must be renamed in one commit");
+    }
+
+    #[test]
+    fn test_rename_property_refuses_to_overwrite_an_existing_task_property() {
+        let repo = gittask::testing::TestRepo::new();
+        let id = task_with(&[("priority", "high"), ("prio", "keep me")]);
+        assert!(task_config_properties_add("priority".to_string(), "string".to_string(), "Red".to_string(), None, None, None));
+        let before = tasks_commit(&repo);
+
+        assert!(!task_config_properties_set("priority".to_string(), "name".to_string(), "prio".to_string()));
+
+        let task = gittask::find_task(&id).unwrap().unwrap();
+        assert_eq!(task.get_property("prio").unwrap(), "keep me");
+        assert_eq!(task.get_property("priority").unwrap(), "high");
+        assert_eq!(tasks_commit(&repo), before, "nothing must be written");
+        assert!(PropertyManager::new().get_parameter("priority", "name").is_some(), "the configuration must stay untouched");
+    }
+
     #[test]
     fn test_rename_property_to_same_name_preserves_task_data() {
         let _repo = gittask::testing::TestRepo::new();

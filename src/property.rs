@@ -4,7 +4,15 @@ use evalexpr::{ContextWithMutableVariables, HashMapContext};
 use nu_ansi_term::AnsiString;
 use serde::{Deserialize, Serialize};
 
+use crate::connectors::BUILT_IN_PROPERTIES;
 use crate::util::{format_datetime, str_to_color};
+
+/// Whether tasks rely on a property of this name, so that it can neither be renamed
+/// nor be the new name of another property.
+fn is_reserved_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "labels" || BUILT_IN_PROPERTIES.contains(&name.as_str())
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -332,7 +340,13 @@ impl PropertyManager {
             Some(saved_prop) => {
                 let set_result = match parameter.as_str() {
                     "name" => {
-                        if value.to_lowercase() == "id" || value.to_lowercase() == "labels" {
+                        if value == &saved_prop.name {
+                            Ok(())
+                        } else if is_reserved_name(&saved_prop.name) {
+                            Err(format!("`{}` is a built-in property and can't be renamed", saved_prop.name))
+                        } else if value.trim().is_empty() {
+                            Err("Property name can't be empty".to_string())
+                        } else if is_reserved_name(value) {
                             Err(format!("`{}` is a reserved property name", value))
                         } else if properties.iter().find(|p| p.name == value.to_string() && p.name != saved_prop.name).is_some() {
                             Err("Name already exists for another property".to_string())
