@@ -9,6 +9,7 @@
 ### Changed
 
 - Moved from `chrono` to `jiffy`
+- GitHub and GitLab pulls skip the comment request for issues without comments
 
 ### Fixed
 

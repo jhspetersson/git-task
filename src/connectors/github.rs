@@ -328,7 +328,8 @@ async fn list_issues(
         let mut task = Task::from_properties(issue.number.to_string(), props).unwrap();
 
         if with_comments {
-            let task_comments = list_issue_comments(&crab, &user, &repo, issue.number).await?;
+            // The listing already says how many comments an issue has.
+            let task_comments = if issue.comments == 0 { vec![] } else { list_issue_comments(&crab, &user, &repo, issue.number).await? };
             task.set_comments(task_comments);
         }
 
@@ -401,7 +402,7 @@ async fn get_issue(
             let mut task = Task::from_properties(n.to_string(), props).unwrap();
 
             if with_comments {
-                let task_comments = list_issue_comments(&crab, user, repo, issue.number).await?;
+                let task_comments = if issue.comments == 0 { vec![] } else { list_issue_comments(&crab, user, repo, issue.number).await? };
                 task.set_comments(task_comments);
             }
 

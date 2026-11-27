@@ -28,6 +28,9 @@ struct Issue {
     created_at: String,
     state: String,
     labels: Vec<String>,
+    /// The number of comments, system notes left out.
+    #[serde(default)]
+    user_notes_count: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,10 +129,12 @@ impl RemoteConnector for GitlabRemoteConnector {
             props.insert(String::from("created"), parse_datetime_to_seconds(issue.created_at));
             props.insert(String::from("author"), issue.author.username);
 
+            let no_comments = issue.user_notes_count == Some(0);
             let mut task = Task::from_properties(issue.iid.to_string(), props).unwrap();
 
             if with_comments {
-                let comments = list_issue_comments(&client, &user, &repo, issue.iid)?;
+                // The listing already says how many comments an issue has.
+                let comments = if no_comments { vec![] } else { list_issue_comments(&client, &user, &repo, issue.iid)? };
                 task.set_comments(comments);
             }
 
@@ -174,10 +179,11 @@ impl RemoteConnector for GitlabRemoteConnector {
                 props.insert(String::from("created"), parse_datetime_to_seconds(issue.created_at));
                 props.insert(String::from("author"), issue.author.username);
 
+                let no_comments = issue.user_notes_count == Some(0);
                 let mut task = Task::from_properties(task_id.to_string(), props).unwrap();
 
                 if with_comments {
-                    let comments = list_issue_comments(&client, &user, &repo, iid)?;
+                    let comments = if no_comments { vec![] } else { list_issue_comments(&client, &user, &repo, iid)? };
                     task.set_comments(comments);
                 }
 
