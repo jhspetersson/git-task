@@ -443,7 +443,7 @@ impl RemoteConnector for JiraRemoteConnector {
                 Ok(issue) => {
                     if let Some(fields) = issue.fields {
                         let mut current_labels = match fields.get("labels") {
-                            Some(serde_json::Value::Array(labels)) => labels.iter().map(|v| v.as_str().unwrap().to_string()).collect(),
+                            Some(serde_json::Value::Array(labels)) => labels.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                             _ => vec![],
                         };
                         let label_name = label.get_name();
@@ -645,7 +645,7 @@ impl RemoteConnector for JiraRemoteConnector {
                 Ok(issue) => {
                     if let Some(fields) = issue.fields {
                         let current_labels = match fields.get("labels") {
-                            Some(serde_json::Value::Array(labels)) => labels.iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<String>>(),
+                            Some(serde_json::Value::Array(labels)) => labels.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<String>>(),
                             _ => vec![],
                         };
 
