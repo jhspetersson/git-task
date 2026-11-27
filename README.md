@@ -492,6 +492,11 @@ We also recommend setting up statuses as they are organized in Jira.
 
 Subtasks are synchronized as Jira sub-tasks: a local subtask is created as an issue with `issuetype = "Sub-task"` and a `parent` pointing to the task's issue key.
 
+New issues are created with the issue type named in the task's `type` property, then in `task.jira.issue.type`, then `Task`. Pulling fills `type` from Jira, and pushing a changed `type` changes the issue type when Jira allows it.
+
+    git task config set task.jira.issue.type Story
+    git task set 10 type Bug
+
 ### Custom fields
 
 Jira custom fields are synchronized as task properties. By default, the mapping is discovered from Jira on every pull and push: each custom field becomes a property named after the field (`Story point estimate` becomes `story_point_estimate`), typed from the field schema. Pulling fills the properties from the fields that hold a value; pushing writes a property back when it differs from Jira, and an empty property clears the field. A property missing locally leaves the field alone, and a field that is empty in Jira leaves the local property alone.

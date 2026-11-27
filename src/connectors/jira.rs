@@ -31,6 +31,7 @@ impl RemoteConnector for JiraRemoteConnector {
             "task.jira.project".to_string(),
             "task.jira.projects".to_string(),
             "task.jira.fields".to_string(),
+            ISSUE_TYPE_OPTION.to_string(),
         ])
     }
 
@@ -119,6 +120,7 @@ impl RemoteConnector for JiraRemoteConnector {
         if with_labels {
             field_list.push("labels".to_string());
         }
+        field_list.push("issuetype".to_string());
         field_list.extend(mappings.iter().map(|m| m.field.clone()));
         if discover {
             // Every navigable field, so the custom fields in use can be found.
@@ -253,6 +255,7 @@ impl RemoteConnector for JiraRemoteConnector {
         if with_labels {
             field_list.push("labels".to_string());
         }
+        field_list.push("issuetype".to_string());
         field_list.extend(mappings.iter().map(|m| m.field.clone()));
         if discover {
             field_list.push("*navigable".to_string());
@@ -335,12 +338,15 @@ impl RemoteConnector for JiraRemoteConnector {
         let configured = get_field_mappings()?;
         let name = task.get_property("name").ok_or_else(|| "Task has no name".to_string())?;
         let description = task.get_property("description").map(String::as_str).unwrap_or("");
+        let configured_type = configured_issue_type();
 
         RUNTIME.block_on(async {
             let mappings = match configured {
                 Some(mappings) => mappings,
                 None => mappings_for_task(&config, task).await?,
             };
+            let wanted_type = local_issue_type(task.get_all_properties(), &mappings).map(str::to_string).or(configured_type);
+            let issue_type = pick_issue_type(&project_issue_types(&config, project).await?, wanted_type.as_deref(), project)?;
             let mut issue_details = jira_v3_openapi::models::IssueUpdateDetails {
                 fields: Some(std::collections::HashMap::from([
                     ("project".to_string(), serde_json::json!({
@@ -349,7 +355,7 @@ impl RemoteConnector for JiraRemoteConnector {
                     ("summary".to_string(), serde_json::json!(name)),
                     ("description".to_string(), format_adf(description)),
                     ("issuetype".to_string(), serde_json::json!({
-                        "name": "Task"
+                        "id": issue_type
                     })),
                 ])),
                 ..Default::default()
@@ -498,7 +504,13 @@ impl RemoteConnector for JiraRemoteConnector {
                 None => mappings_for_task(&config, task).await?,
             };
             let current = fetch_current_fields(&config, &issue_key, &mappings).await?;
-            let fields = changed_fields(&current, name, description, labels, task.get_all_properties(), &mappings)?;
+            let mut fields = changed_fields(&current, name, description, labels, task.get_all_properties(), &mappings)?;
+            if let Some(wanted_type) = local_issue_type(task.get_all_properties(), &mappings) {
+                if !current.issue_type.as_deref().is_some_and(|current_type| same_issue_type(current_type, wanted_type)) {
+                    let issue_type = pick_issue_type(&project_issue_types(&config, project).await?, Some(wanted_type), project)?;
+                    fields.insert("issuetype".to_string(), serde_json::json!({ "id": issue_type }));
+                }
+            }
 
             let mut result = if fields.is_empty() {
                 Ok(())
@@ -519,7 +531,7 @@ impl RemoteConnector for JiraRemoteConnector {
                 ).await {
                     Ok(_) => Ok(()),
                     Err(e) if e.to_string().starts_with("error in serde: EOF while parsing a value at line 1 column 0") => Ok(()),
-                    Err(e) => Err(format!("Failed to update issue: {}", e))
+                    Err(e) => Err(format!("Failed to update issue: {}", api_error(e)))
                 }
             };
 
@@ -873,6 +885,7 @@ struct CurrentFields {
     summary: Option<String>,
     description: String,
     labels: Vec<String>,
+    issue_type: Option<String>,
     /// Raw values of the mapped custom fields, by Jira field id.
     custom: HashMap<String, serde_json::Value>,
 }
@@ -912,25 +925,85 @@ async fn create_subtask(config: &Configuration, project: &str, parent_key: &str,
     }
 }
 
-static SUBTASK_ISSUE_TYPES: LazyLock<std::sync::Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+/// The property holding the Jira issue type of a task.
+const ISSUE_TYPE_PROPERTY: &str = "type";
+/// The issue type of new issues created from tasks without a `type` property.
+const ISSUE_TYPE_OPTION: &str = "task.jira.issue.type";
+const DEFAULT_ISSUE_TYPE: &str = "Task";
+
+#[derive(Clone, Debug, PartialEq)]
+struct ProjectIssueType {
+    id: String,
+    name: String,
+    subtask: bool,
+}
+
+static PROJECT_ISSUE_TYPES: LazyLock<std::sync::Mutex<HashMap<String, Vec<ProjectIssueType>>>> = LazyLock::new(Default::default);
+
+/// The issue types of a project, looked up once per project.
+async fn project_issue_types(config: &Configuration, project: &str) -> Result<Vec<ProjectIssueType>, String> {
+    let cache_key = format!("{}#{project}", config.base_path);
+    if let Some(types) = PROJECT_ISSUE_TYPES.lock().unwrap().get(&cache_key) {
+        return Ok(types.clone());
+    }
+    let details = projects_api::get_project(config, project, None, None)
+        .await
+        .map_err(|e| format!("Failed to get project {project}: {}", api_error(e)))?;
+    let types: Vec<ProjectIssueType> = details.issue_types.unwrap_or_default().into_iter()
+        .filter_map(|t| Some(ProjectIssueType { id: t.id?, name: t.name.unwrap_or_default(), subtask: t.subtask == Some(true) }))
+        .collect();
+    PROJECT_ISSUE_TYPES.lock().unwrap().insert(cache_key, types.clone());
+    Ok(types)
+}
+
+fn configured_issue_type() -> Option<String> {
+    gittask::get_config_value(ISSUE_TYPE_OPTION).ok().map(|name| name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
+/// The issue type a task asks for with its `type` property, unless that property is
+/// mapped to a custom field.
+fn local_issue_type<'a>(properties: &'a HashMap<String, String>, mappings: &[FieldMapping]) -> Option<&'a str> {
+    if issue_type_property_is_mapped(mappings) {
+        return None;
+    }
+    properties.get(ISSUE_TYPE_PROPERTY).map(|name| name.trim()).filter(|name| !name.is_empty())
+}
+
+fn issue_type_property_is_mapped(mappings: &[FieldMapping]) -> bool {
+    mappings.iter().any(|m| m.property == ISSUE_TYPE_PROPERTY)
+}
+
+fn issue_type_name(fields: &HashMap<String, serde_json::Value>) -> Option<&str> {
+    fields.get("issuetype")?.get("name")?.as_str()
+}
+
+fn same_issue_type(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The id of the project's issue type with the wanted name, `Task` when none is asked
+/// for. Sub-task types are left out: they need a parent issue.
+fn pick_issue_type(types: &[ProjectIssueType], wanted: Option<&str>, project: &str) -> Result<String, String> {
+    let name = wanted.unwrap_or(DEFAULT_ISSUE_TYPE);
+    let mut standard = types.iter().filter(|t| !t.subtask);
+    if let Some(issue_type) = standard.clone().find(|t| same_issue_type(&t.name, name)) {
+        return Ok(issue_type.id.clone());
+    }
+    let available = standard.by_ref().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
+    Err(match wanted {
+        Some(_) => format!("Project {project} has no issue type '{name}', available: {available}"),
+        None => format!("Project {project} has no issue type '{name}': set the `{ISSUE_TYPE_PROPERTY}` property or the {ISSUE_TYPE_OPTION} option to one of: {available}"),
+    })
+}
 
 /// The id of the project's sub-task issue type. Its name is not fixed: company-managed
 /// projects call it "Sub-task", team-managed ones "Subtask", and both can be renamed,
 /// so the type flagged as a sub-task in the project is used. Looked up once per project.
 async fn subtask_issue_type(config: &Configuration, project: &str) -> Result<String, String> {
-    let cache_key = format!("{}#{project}", config.base_path);
-    if let Some(id) = SUBTASK_ISSUE_TYPES.lock().unwrap().get(&cache_key) {
-        return Ok(id.clone());
-    }
-    let details = projects_api::get_project(config, project, None, None)
-        .await
-        .map_err(|e| format!("Failed to get project {project}: {}", api_error(e)))?;
-    let id = details.issue_types.unwrap_or_default().into_iter()
-        .find(|t| t.subtask == Some(true))
-        .and_then(|t| t.id)
-        .ok_or_else(|| format!("Project {project} has no sub-task issue type"))?;
-    SUBTASK_ISSUE_TYPES.lock().unwrap().insert(cache_key, id.clone());
-    Ok(id)
+    project_issue_types(config, project).await?.into_iter()
+        .find(|t| t.subtask)
+        .map(|t| t.id)
+        .ok_or_else(|| format!("Project {project} has no sub-task issue type"))
 }
 
 /// The client's own error text drops the response body, which is where Jira explains
@@ -964,7 +1037,7 @@ async fn fetch_current_status(config: &Configuration, issue_key: &str) -> Result
 }
 
 async fn fetch_current_fields(config: &Configuration, issue_key: &str, mappings: &[FieldMapping]) -> Result<CurrentFields, String> {
-    let mut field_list = vec!["summary".to_string(), "description".to_string(), "labels".to_string()];
+    let mut field_list = vec!["summary".to_string(), "description".to_string(), "labels".to_string(), "issuetype".to_string()];
     field_list.extend(mappings.iter().map(|m| m.field.clone()));
     match issues_api::get_issue(
         config,
@@ -984,6 +1057,7 @@ async fn fetch_current_fields(config: &Configuration, issue_key: &str, mappings:
                 labels: fields.get("labels").and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                     .unwrap_or_default(),
+                issue_type: issue_type_name(&fields).map(str::to_string),
                 custom: mappings.iter()
                     .filter_map(|m| fields.get(&m.field).map(|v| (m.field.clone(), v.clone())))
                     .collect(),
@@ -1211,6 +1285,9 @@ fn field_kind_from_schema(schema: &jira_v3_openapi::models::JsonTypeBean) -> Opt
 
 /// Copies the mapped Jira fields of an issue into task properties.
 fn insert_custom_properties(props: &mut HashMap<String, String>, fields: &HashMap<String, serde_json::Value>, mappings: &[FieldMapping]) {
+    if let Some(issue_type) = issue_type_name(fields).filter(|_| !issue_type_property_is_mapped(mappings)) {
+        props.insert(ISSUE_TYPE_PROPERTY.to_string(), issue_type.to_string());
+    }
     for mapping in mappings {
         if let Some(value) = fields.get(&mapping.field).and_then(custom_field_to_string) {
             props.insert(mapping.property.clone(), value);
@@ -1563,6 +1640,73 @@ mod tests {
         assert_eq!(*requests.lock().unwrap(), vec!["GET /rest/api/3/issue/ABC-1/transitions".to_string(), "POST /rest/api/3/issue/ABC-1/transitions".to_string()]);
     }
 
+    fn issue_types() -> Vec<ProjectIssueType> {
+        [("1", "Epic", false), ("2", "Story", false), ("3", "Bug", false), ("4", "Sub-task", true)].into_iter()
+            .map(|(id, name, subtask)| ProjectIssueType { id: id.to_string(), name: name.to_string(), subtask })
+            .collect()
+    }
+
+    #[test]
+    fn test_pick_issue_type_finds_the_wanted_type_by_name() {
+        assert_eq!(pick_issue_type(&issue_types(), Some("bug"), "ABC"), Ok("3".to_string()));
+        assert_eq!(pick_issue_type(&issue_types(), Some("Story"), "ABC"), Ok("2".to_string()));
+    }
+
+    #[test]
+    fn test_pick_issue_type_defaults_to_task() {
+        let mut types = issue_types();
+        types.push(ProjectIssueType { id: "5".to_string(), name: "Task".to_string(), subtask: false });
+        assert_eq!(pick_issue_type(&types, None, "ABC"), Ok("5".to_string()));
+    }
+
+    #[test]
+    fn test_pick_issue_type_lists_the_available_types_when_none_matches() {
+        let error = pick_issue_type(&issue_types(), Some("Incident"), "ABC").unwrap_err();
+        assert_eq!(error, "Project ABC has no issue type 'Incident', available: Epic, Story, Bug");
+
+        let error = pick_issue_type(&issue_types(), None, "ABC").unwrap_err();
+        assert!(error.contains("task.jira.issue.type") && error.ends_with("Epic, Story, Bug"), "{error}");
+
+        let error = pick_issue_type(&issue_types(), Some("Sub-task"), "ABC").unwrap_err();
+        assert!(error.contains("no issue type 'Sub-task'"), "a sub-task type needs a parent: {error}");
+    }
+
+    #[test]
+    fn test_project_issue_types_are_fetched_once_per_project() {
+        let (config, requests) = stub_jira(|method, path| match (method, path) {
+            ("GET", "/rest/api/3/project/ABC") => (200, r#"{"id":"10000","key":"ABC","issueTypes":[{"id":"10001","name":"Story","subtask":false},{"id":"10003","name":"Subtask","subtask":true}]}"#.to_string()),
+            _ => (404, String::new()),
+        });
+
+        let first = RUNTIME.block_on(project_issue_types(&config, "ABC")).unwrap();
+        let second = RUNTIME.block_on(project_issue_types(&config, "ABC")).unwrap();
+
+        assert_eq!(first, vec![
+            ProjectIssueType { id: "10001".to_string(), name: "Story".to_string(), subtask: false },
+            ProjectIssueType { id: "10003".to_string(), name: "Subtask".to_string(), subtask: true },
+        ]);
+        assert_eq!(first, second);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_issue_type_is_pulled_into_the_type_property() {
+        let fields: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "issuetype": { "id": "3", "name": "Bug" },
+        })).unwrap();
+
+        let mut pulled = HashMap::new();
+        insert_custom_properties(&mut pulled, &fields, &[]);
+        assert_eq!(pulled.get("type").map(String::as_str), Some("Bug"));
+        assert_eq!(local_issue_type(&pulled, &[]), Some("Bug"));
+
+        let mapped = parse_field_mappings("type=customfield_10001").unwrap();
+        let mut pulled = HashMap::new();
+        insert_custom_properties(&mut pulled, &fields, &mapped);
+        assert_eq!(pulled.get("type"), None, "a custom field mapped to `type` keeps the property");
+        assert_eq!(local_issue_type(&props(&[("type", "Bug")]), &mapped), None);
+    }
+
     #[test]
     fn test_api_errors_include_what_jira_said() {
         let (config, _) = stub_jira(|method, path| match (method, path) {
@@ -1643,6 +1787,7 @@ mod tests {
             summary: Some(summary.to_string()),
             description: description.to_string(),
             labels: labels.iter().map(|l| l.to_string()).collect(),
+            issue_type: None,
             custom: HashMap::new(),
         }
     }

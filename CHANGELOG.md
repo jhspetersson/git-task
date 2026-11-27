@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Jira issue type from the `type` property or `task.jira.issue.type`, instead of always `Task`
+
 ### Changed
 
 - Moved from `chrono` to `jiffy`
