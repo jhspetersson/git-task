@@ -478,19 +478,28 @@ fn get_token() -> Result<String, String> {
 /// `http://host/user/repo`, `ssh://git@host[:port]/user/repo.git` and the
 /// scp-style `git@host:user/repo.git`. When the base URL carries a path prefix
 /// (a GitLab served under a sub-path), HTTP remotes must include it; SSH remotes
-/// never do.
+/// never do. A port in the base URL is the web port, so SSH remotes don't carry it
+/// either.
 fn parse_remote_url(base_url: &str, url: &str) -> Option<(String, String)> {
     let (_, host, path) = split_base_url(base_url);
     if host.is_empty() {
         return None;
     }
+    let ssh_host = regex::escape(strip_port(host));
     let host = regex::escape(host);
     let http_prefix = if path.is_empty() { String::new() } else { regex::escape(path) + "/" };
     let pattern = format!(
-        "(?i)^(?:https?://(?:[^@/]+@)?{host}/{http_prefix}|ssh://(?:[^@/]+@)?{host}(?::\\d+)?/|[^@/:]+@{host}:)(?P<user>[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*)/(?P<repo>[a-zA-Z0-9._-]+?)(?:\\.git)?/?$"
+        "(?i)^(?:https?://(?:[^@/]+@)?{host}/{http_prefix}|ssh://(?:[^@/]+@)?{ssh_host}(?::\\d+)?/|[^@/:]+@{ssh_host}:)(?P<user>[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)*)/(?P<repo>[a-zA-Z0-9._-]+?)(?:\\.git)?/?$"
     );
     let caps = Regex::new(&pattern).ok()?.captures(url)?;
     Some((caps.name("user")?.as_str().to_string(), caps.name("repo")?.as_str().to_string()))
+}
+
+fn strip_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    }
 }
 
 fn split_base_url(base_url: &str) -> (bool, &str, &str) {
@@ -674,6 +683,17 @@ mod test {
         ] {
             assert_eq!(parse_remote_url("https://gitlab.com/", url), None, "{url} must not match the gitlab.com base");
         }
+    }
+
+    #[test]
+    fn test_remote_url_with_a_port_in_the_base_url() {
+        let expected = Some(("team".to_string(), "tool".to_string()));
+        let base = "https://git.example.com:8443/";
+        assert_eq!(parse_remote_url(base, "https://git.example.com:8443/team/tool.git"), expected);
+        assert_eq!(parse_remote_url(base, "git@git.example.com:team/tool.git"), expected, "SSH remotes don't use the web port");
+        assert_eq!(parse_remote_url(base, "ssh://git@git.example.com/team/tool.git"), expected);
+        assert_eq!(parse_remote_url(base, "ssh://git@git.example.com:2222/team/tool.git"), expected);
+        assert_eq!(parse_remote_url(base, "https://git.example.com/team/tool.git"), None, "an HTTP remote must use the configured port");
     }
 
     #[test]

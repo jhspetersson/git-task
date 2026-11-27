@@ -14,6 +14,7 @@
 - GitHub and GitLab sync keeps local statuses such as `IN_PROGRESS`
 - Jira and Redmine push ignores status spelling differences such as `IN_PROGRESS` and `In Progress`
 - More GitHub remote URL forms are recognized, such as URLs with credentials or an SSH port
+- SSH remotes are recognized when the GitLab base URL has a port
 
 ## [0.3.0] - 2026-10-29
 
