@@ -14,6 +14,7 @@ const CREATED: &'static str = "created";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Task {
     id: Option<String>,
+    #[serde(serialize_with = "serialize_sorted")]
     props: HashMap<String, String>,
     comments: Option<Vec<Comment>>,
     labels: Option<Vec<Label>>,
@@ -24,6 +25,7 @@ pub struct Task {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
     id: Option<String>,
+    #[serde(serialize_with = "serialize_sorted")]
     props: HashMap<String, String>,
     text: String,
 }
@@ -40,8 +42,12 @@ pub struct Subtask {
     id: Option<String>,
     name: String,
     status: String,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", serialize_with = "serialize_sorted")]
     props: HashMap<String, String>,
+}
+
+fn serialize_sorted<S: serde::Serializer>(props: &HashMap<String, String>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(props.iter().collect::<std::collections::BTreeMap<_, _>>())
 }
 
 impl Task {
@@ -885,6 +891,19 @@ pub mod testing {
 mod test {
     use std::collections::HashMap;
     use crate::*;
+
+    #[test]
+    fn test_properties_are_serialized_in_key_order() {
+        let mut task = Task::new("Name".to_string(), "Text".to_string(), "OPEN".to_string()).unwrap();
+        for key in ["zeta", "alpha", "mid", "beta", "omega", "kappa"] {
+            task.set_property(key, "x");
+        }
+        let json = serde_json::to_string(&task).unwrap();
+        let positions: Vec<usize> = ["alpha", "beta", "kappa", "mid", "name", "omega", "zeta"].iter()
+            .map(|key| json.find(&format!("\"{key}\":")).unwrap())
+            .collect();
+        assert!(positions.is_sorted(), "{json}");
+    }
 
     #[test]
     fn test_ref_path() {

@@ -1496,9 +1496,11 @@ fn print_task(task: Task, no_color: bool) {
     let status_title = colorize_string("Status", DarkGray, no_color);
     println!("{}: {}", status_title, status_manager.format_status(task.get_property("status").unwrap_or(&empty_string), no_color));
 
-    task.get_all_properties().iter().filter(|entry| {
+    let mut custom_properties: Vec<_> = task.get_all_properties().iter().filter(|entry| {
         entry.0 != "name" && entry.0 != "status" && entry.0 != "description" && entry.0 != "created" && entry.0 != "author"
-    }).for_each(|entry| {
+    }).collect();
+    custom_properties.sort();
+    custom_properties.into_iter().for_each(|entry| {
         let title = colorize_string(&capitalize(entry.0), DarkGray, no_color);
         println!("{}: {}", title, prop_manager.format_value(entry.0, entry.1, &context, properties, no_color));
     });

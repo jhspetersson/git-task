@@ -12,6 +12,7 @@
 - GitHub and GitLab pulls skip the comment request for issues without comments
 - Jira and Redmine reuse one HTTP client for all requests
 - Jira field catalog and Redmine status list are fetched once per run
+- Task properties are stored, exported and shown in alphabetical order
 
 ### Fixed
 
