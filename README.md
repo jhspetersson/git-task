@@ -124,6 +124,11 @@ Shows one task with all the properties (like id, name, status, description and a
 
     git task show 1
 
+Comments are shown oldest first. Show the newest first, once or every time:
+
+    git task show 1 --comments-sort desc
+    git task config set task.show.comments.sort desc
+
 ### create
 
 Creates a new task.
@@ -336,6 +341,7 @@ Maintain configuration parameters.
     git task config get task.list.columns
     git task config get task.list.show.headers
     git task config get task.list.sort
+    git task config get task.show.comments.sort
     git task config get task.status.open
     git task config get task.status.closed
     git task config get task.default.connector

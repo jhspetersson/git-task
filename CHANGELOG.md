@@ -5,6 +5,7 @@
 ### Added
 
 - Jira issue type from the `type` property or `task.jira.issue.type`, instead of always `Task`
+- Comment order in `git task show` via `--comments-sort` and `task.show.comments.sort`
 
 ### Changed
 

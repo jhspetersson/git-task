@@ -13,6 +13,7 @@ pub(crate) fn task_config_get(param: String) -> bool {
         "task.list.columns" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from(DEFAULT_LIST_COLUMNS)))),
         "task.list.show.headers" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("false")))),
         "task.list.sort" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("id desc")))),
+        "task.show.comments.sort" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("asc")))),
         "task.status.open" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("OPEN")))),
         "task.status.in_progress" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("IN_PROGRESS")))),
         "task.status.closed" => success_message(format!("{}", gittask::get_config_value(&param).unwrap_or_else(|_| String::from("CLOSED")))),
@@ -87,6 +88,16 @@ pub(crate) fn task_config_set(param: String, value: String, move_ref: bool, forc
         },
         "task.list.sort" => {
             match gittask::set_config_value(&param, &value) {
+                Ok(_) => success_message(format!("{param} has been updated")),
+                Err(e) => error_message(format!("ERROR: {e}"))
+            }
+        },
+        "task.show.comments.sort" => {
+            let order = value.trim().to_lowercase();
+            if order != "asc" && order != "desc" {
+                return error_message(format!("ERROR: {param} must be asc or desc"));
+            }
+            match gittask::set_config_value(&param, &order) {
                 Ok(_) => success_message(format!("{param} has been updated")),
                 Err(e) => error_message(format!("ERROR: {e}"))
             }
@@ -249,7 +260,7 @@ mod tests {
 
 pub(crate) fn task_config_list() -> bool {
     let from_connectors = get_config_options_from_connectors().join("\n");
-    success_message("task.list.columns\ntask.list.show.headers\ntask.list.sort\ntask.status.open\ntask.status.in_progress\ntask.status.closed\ntask.default.connector\ntask.ref\n".to_string() + &from_connectors)
+    success_message("task.list.columns\ntask.list.show.headers\ntask.list.sort\ntask.show.comments.sort\ntask.status.open\ntask.status.in_progress\ntask.status.closed\ntask.default.connector\ntask.ref\n".to_string() + &from_connectors)
 }
 
 /// Shows the custom fields in use on the remote project and how they map to task properties.

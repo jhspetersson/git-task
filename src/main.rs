@@ -67,6 +67,9 @@ enum Command {
     Show {
         /// task ID
         id: String,
+        /// Order of comments by creation time: asc (oldest first) or desc (newest first)
+        #[arg(long, value_name = "ORDER", value_parser = ["asc", "desc"], ignore_case = true)]
+        comments_sort: Option<String>,
         /// Disable colors
         #[arg(long)]
         no_color: bool,
@@ -865,7 +868,7 @@ fn main() -> ExitCode {
     let args = Args::parse();
     let success = match args.command {
         Some(Command::List { status, keyword, filter, from, until, author, columns, headers, sort, limit, no_color }) => task_list(status, keyword, filter, from, until, author, columns, headers, sort, limit, no_color),
-        Some(Command::Show { id, no_color }) => task_show(id, no_color),
+        Some(Command::Show { id, comments_sort, no_color }) => task_show(id, comments_sort, no_color),
         Some(Command::Create { name, description, no_desc, push, remote, connector_type: connector, project }) => task_create(name, description, no_desc, push, &remote, &connector, &project),
         Some(Command::Status { ids, status, create, push, remote, connector_type: connector, project, no_color }) => task_status(ids, status, create, push, &remote, &connector, &project, no_color),
         Some(Command::Get { id, prop_name }) => task_get(id, prop_name),

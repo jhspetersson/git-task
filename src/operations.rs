@@ -1467,11 +1467,11 @@ pub(crate) fn task_clear() -> bool {
     }
 }
 
-pub(crate) fn task_show(id: String, no_color: bool) -> bool {
+pub(crate) fn task_show(id: String, comments_sort: Option<String>, no_color: bool) -> bool {
     match gittask::find_task(&id) {
         Ok(Some(task)) => {
             let no_color = check_no_color(no_color);
-            print_task(task, no_color);
+            print_task(task, comments_sort, no_color);
             true
         },
         Ok(None) => error_message(format!("Task ID {id} not found")),
@@ -1479,7 +1479,7 @@ pub(crate) fn task_show(id: String, no_color: bool) -> bool {
     }
 }
 
-fn print_task(task: Task, no_color: bool) {
+fn print_task(task: Task, comments_sort: Option<String>, no_color: bool) {
     let prop_manager = PropertyManager::new();
     let properties = prop_manager.get_properties();
     let context = extract_task_context(&task);
@@ -1548,10 +1548,26 @@ fn print_task(task: Task, no_color: bool) {
     }
 
     if let Some(comments) = task.get_comments() {
-        for comment in comments {
+        let newest_first = comments_sort
+            .or_else(|| gittask::get_config_value("task.show.comments.sort").ok())
+            .is_some_and(|order| order.trim().eq_ignore_ascii_case("desc"));
+        for comment in sorted_comments(comments, newest_first) {
             print_comment(comment, &prop_manager, no_color);
         }
     }
+}
+
+/// Comments by creation time, or in the stored order when a creation time is missing.
+fn sorted_comments(comments: &[Comment], newest_first: bool) -> Vec<&Comment> {
+    let created = |comment: &Comment| comment.get_all_properties().get("created").and_then(|created| created.parse::<i64>().ok());
+    let mut sorted: Vec<&Comment> = comments.iter().collect();
+    if comments.iter().all(|comment| created(comment).is_some()) {
+        sorted.sort_by_key(|comment| created(comment));
+    }
+    if newest_first {
+        sorted.reverse();
+    }
+    sorted
 }
 
 fn print_subtask(subtask: &Subtask, status_manager: &StatusManager, no_color: bool) {
@@ -2001,7 +2017,7 @@ mod tests {
             task_export(None, Some(vec!["OPEN".to_string()]), None, None, false)
         }));
         let show_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            task_show("999888".to_string(), true)
+            task_show("999888".to_string(), None, true)
         }));
 
         let _ = gittask::delete_tasks(&["999888"]);
@@ -2637,6 +2653,20 @@ mod tests {
         assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, true, true, true, &StatusManager::new(), &statuses, true));
 
         assert!(fake.updates().is_empty(), "a property the connector cannot synchronize must not trigger an update");
+    }
+
+    #[test]
+    fn test_comments_are_sorted_by_creation_time() {
+        let comment = |id: &str, created: Option<&str>| Comment::new(id.to_string(), created.map(|c| HashMap::from([("created".to_string(), c.to_string())])).unwrap_or_default(), id.to_string());
+        let ids = |comments: &[Comment], newest_first: bool| sorted_comments(comments, newest_first).iter().map(|c| c.get_id().unwrap()).collect::<Vec<_>>();
+
+        let dated = vec![comment("b", Some("200")), comment("c", Some("300")), comment("a", Some("100"))];
+        assert_eq!(ids(&dated, false), vec!["a", "b", "c"]);
+        assert_eq!(ids(&dated, true), vec!["c", "b", "a"]);
+
+        let undated = vec![comment("b", Some("200")), comment("x", None), comment("a", Some("100"))];
+        assert_eq!(ids(&undated, false), vec!["b", "x", "a"], "without all creation times the stored order is kept");
+        assert_eq!(ids(&undated, true), vec!["a", "x", "b"]);
     }
 
     #[test]
