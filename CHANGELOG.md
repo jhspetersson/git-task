@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Moved from `chrono` to `jiffy`
+
 ## [0.3.0] - 2026-10-29
 
 ### Added
