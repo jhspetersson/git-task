@@ -1036,8 +1036,9 @@ fn push_task(
         };
         // Custom properties (remote custom fields): a local value that differs from the
         // remote one, or that the remote does not hold at all, needs to be pushed. A
-        // property missing locally leaves the remote field alone.
-        let properties_changed = local_task.get_all_properties().iter()
+        // property missing locally leaves the remote field alone. A connector without
+        // custom fields never reports them, so there they are not a difference at all.
+        let properties_changed = connector.supports_custom_properties() && local_task.get_all_properties().iter()
             .filter(|(name, _)| !BUILT_IN_PROPERTIES.contains(&name.as_str()))
             .any(|(name, local_value)| remote_task.get_property(name).map(String::as_str).unwrap_or("") != local_value);
         if local_name != remote_name || local_text != remote_text || status_changed || labels_changed || project_changed || properties_changed {
@@ -1993,6 +1994,7 @@ mod tests {
         list_limits: std::sync::Mutex<Vec<(String, Option<usize>)>>,
         subtask_updates: std::sync::Mutex<Vec<String>>,
         labels_supported: std::sync::atomic::AtomicBool,
+        custom_properties_supported: std::sync::atomic::AtomicBool,
         failing_subtask: std::sync::Mutex<Option<String>>,
         created_subtasks: std::sync::Mutex<Vec<Subtask>>,
         reject_subtask_updates: std::sync::atomic::AtomicBool,
@@ -2013,6 +2015,7 @@ mod tests {
                 list_limits: std::sync::Mutex::new(vec![]),
                 subtask_updates: std::sync::Mutex::new(vec![]),
                 labels_supported: std::sync::atomic::AtomicBool::new(true),
+                custom_properties_supported: std::sync::atomic::AtomicBool::new(true),
                 failing_subtask: std::sync::Mutex::new(None),
                 created_subtasks: std::sync::Mutex::new(vec![]),
                 reject_subtask_updates: std::sync::atomic::AtomicBool::new(false),
@@ -2066,6 +2069,7 @@ mod tests {
         fn delete_remote_label(&self, _: &String, _: &String, _: &String, _: &String) -> Result<(), String> { Err("not used".to_string()) }
         fn supports_subtasks(&self) -> bool { true }
         fn supports_labels(&self) -> bool { self.labels_supported.load(std::sync::atomic::Ordering::SeqCst) }
+        fn supports_custom_properties(&self) -> bool { self.custom_properties_supported.load(std::sync::atomic::Ordering::SeqCst) }
         fn list_remote_subtasks(&self, _: &String, _: &String, _: &String, _: &Vec<String>) -> Result<Vec<Subtask>, String> { Ok(self.created_subtasks.lock().unwrap().clone()) }
         fn create_remote_subtask(&self, _: &String, _: &String, _: &String, subtask: &Subtask, _: bool) -> Result<String, String> {
             if self.failing_subtask.lock().unwrap().as_deref() == Some(subtask.get_name()) {
@@ -2381,6 +2385,34 @@ mod tests {
         assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, true, true, true, &StatusManager::new(), &statuses, true));
 
         assert_eq!(fake.updates().len(), 1, "a change to a custom property must still update the remote task");
+    }
+
+    #[test]
+    fn test_push_task_ignores_custom_properties_without_custom_field_support() {
+        let _repo = gittask::testing::TestRepo::new();
+        let mut local = gittask::Task::new("Same".to_string(), "same".to_string(), "OPEN".to_string()).unwrap();
+        local.set_property("points", "8");
+        let local = gittask::create_task(local).unwrap();
+        let id = local.get_id().unwrap();
+        let mut remote = local.clone();
+        remote.delete_property("points");
+        let fake = FakeConnector::leaked_with_lookup(2, Ok(Some(remote)));
+        fake.custom_properties_supported.store(false, std::sync::atomic::Ordering::SeqCst);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+        let statuses = vec!["OPEN".to_string(), "CLOSED".to_string()];
+
+        assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, true, true, true, &StatusManager::new(), &statuses, true));
+
+        assert!(fake.updates().is_empty(), "a property the connector cannot synchronize must not trigger an update");
+    }
+
+    #[test]
+    fn test_only_connectors_with_custom_fields_support_custom_properties() {
+        let supported = |name: &str| crate::connectors::connector_by_type(name).unwrap().supports_custom_properties();
+        assert!(!supported("github"));
+        assert!(!supported("gitlab"));
+        assert!(supported("jira"));
+        assert!(supported("redmine"));
     }
 
     #[test]

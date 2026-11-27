@@ -87,6 +87,12 @@ pub trait RemoteConnector {
         None
     }
 
+    /// Whether custom task properties are synchronized with remote custom fields.
+    /// Without it a custom property is local only and never a reason to update the remote task.
+    fn supports_custom_properties(&self) -> bool {
+        self.fields_config_option().is_some()
+    }
+
     /// The custom fields in use on the remote project that can be synchronized as task properties.
     #[allow(unused)]
     fn discover_remote_fields(&self, user: &String, repo: &String) -> Result<Vec<RemoteField>, String> {
@@ -162,6 +168,11 @@ pub fn get_matching_remote_connectors(remotes: Vec<String>,
     }
 
     result
+}
+
+#[cfg(test)]
+pub(crate) fn connector_by_type(type_name: &str) -> Option<&'static dyn RemoteConnector> {
+    CONNECTORS.into_iter().find(|connector| connector.type_name() == type_name)
 }
 
 pub(crate) fn get_config_options_from_connectors() -> Vec<String> {
