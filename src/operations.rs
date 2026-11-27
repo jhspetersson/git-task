@@ -825,6 +825,18 @@ fn import_remote_task(remote_task: Task, no_comments: bool, with_subtasks: bool,
 /// (`created` and `author` describe the local task, not the remote issue).
 const CONNECTOR_MANAGED_PROPERTIES: [&str; 6] = ["name", "description", "status", "project_id", "created", "author"];
 
+fn same_label_names(connector: &Box<&'static dyn RemoteConnector>, local: &Option<Vec<Label>>, remote: &Option<Vec<Label>>) -> bool {
+    if connector.label_names_are_case_sensitive() {
+        return label_names(local) == label_names(remote);
+    }
+    let lowercase = |labels: &Option<Vec<Label>>| {
+        let mut names: Vec<String> = label_names(labels).iter().map(|name| name.to_lowercase()).collect();
+        names.sort();
+        names
+    };
+    lowercase(local) == lowercase(remote)
+}
+
 fn label_names(labels: &Option<Vec<Label>>) -> Vec<String> {
     let mut names = labels.as_ref().map(|labels| labels.iter().map(|l| l.get_name()).collect::<Vec<_>>()).unwrap_or_default();
     names.sort();
@@ -1092,7 +1104,7 @@ fn push_task(
         let mut anything_synced = false;
         let status_changed = !status_names_match(local_status, remote_status)
             && !same_remote_state(connector, status_manager, task_statuses, local_status, remote_status);
-        let labels_changed = sync_labels && label_names(local_task.get_labels()) != label_names(remote_task.get_labels());
+        let labels_changed = sync_labels && !same_label_names(connector, local_task.get_labels(), remote_task.get_labels());
         let project_changed = match (local_task.get_property("project_id"), remote_task.get_property("project_id")) {
             (Some(local_project), Some(remote_project)) => local_project != remote_project,
             _ => false,
@@ -2625,6 +2637,19 @@ mod tests {
         assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, true, true, true, &StatusManager::new(), &statuses, true));
 
         assert!(fake.updates().is_empty(), "a property the connector cannot synchronize must not trigger an update");
+    }
+
+    #[test]
+    fn test_github_label_names_match_in_any_case() {
+        let labels = |names: &[&str]| Some(names.iter().map(|name| Label::new(name.to_string(), None, None)).collect::<Vec<_>>());
+        let same = |connector: &str, local: &[&str], remote: &[&str]| {
+            let connector: Box<&'static dyn RemoteConnector> = Box::new(crate::connectors::connector_by_type(connector).unwrap());
+            same_label_names(&connector, &labels(local), &labels(remote))
+        };
+        assert!(same("github", &["bug", "UI"], &["ui", "Bug"]));
+        assert!(!same("github", &["bug"], &["Bug", "ui"]));
+        assert!(!same("gitlab", &["bug"], &["Bug"]));
+        assert!(same("gitlab", &["ui", "bug"], &["bug", "ui"]));
     }
 
     #[test]

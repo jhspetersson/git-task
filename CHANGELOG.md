@@ -28,6 +28,7 @@
 - GitHub pull with `--limit` stops paging once the limit is reached
 - Pull keeps local comments and subtasks that are not on the remote yet
 - Failed GitLab deletions are no longer reported as successful
+- GitHub labels are matched regardless of case
 
 ## [0.3.0] - 2026-10-29
 

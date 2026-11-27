@@ -229,6 +229,10 @@ impl RemoteConnector for GithubRemoteConnector {
         true
     }
 
+    fn label_names_are_case_sensitive(&self) -> bool {
+        false
+    }
+
     fn supports_statuses(&self) -> bool {
         false
     }
@@ -490,7 +494,7 @@ async fn prepare_labels(
     pin!(existing_labels_stream);
     let mut labels_to_create = labels.clone();
     while let Some(Ok(label)) = existing_labels_stream.next().await {
-        if let Some(pos) = labels_to_create.iter().position(|l| l.get_name() == label.name) {
+        if let Some(pos) = labels_to_create.iter().position(|l| l.get_name().to_lowercase() == label.name.to_lowercase()) {
             labels_to_create.remove(pos);
         }
     }

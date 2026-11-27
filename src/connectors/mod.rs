@@ -63,6 +63,10 @@ pub trait RemoteConnector {
     fn remote_for_project(&self, url: &str, project: &str) -> Option<(String, String)> {
         self.supports_remotes(url).into_iter().find(|(_, p)| p.eq_ignore_ascii_case(project))
     }
+    fn label_names_are_case_sensitive(&self) -> bool {
+        true
+    }
+
     fn same_description(&self, local: &str, remote: &str) -> bool {
         local == remote
     }
