@@ -361,7 +361,7 @@ impl RemoteConnector for GitlabRemoteConnector {
 
 fn list_issue_comments(client: &Gitlab, user: &String, repo: &String, iid: u64) -> Result<Vec<Comment>, String> {
     let mut endpoint = gitlab::api::projects::issues::notes::IssueNotes::builder();
-    let endpoint = endpoint.project(user.to_string() + "/" + repo).issue(iid);
+    let endpoint = endpoint.project(user.to_string() + "/" + repo).issue(iid).sort(gitlab::api::common::SortOrder::Ascending);
     let endpoint = endpoint.build().unwrap();
     match gitlab::api::paged(endpoint, Pagination::All).query(client) {
         Ok(comments) => {

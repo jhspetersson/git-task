@@ -30,6 +30,7 @@
 - Failed GitLab deletions are no longer reported as successful
 - GitHub labels are matched regardless of case
 - GitHub pull requests are no longer pulled or overwritten as tasks
+- GitLab comments are pulled oldest first
 
 ## [0.3.0] - 2026-10-29
 
