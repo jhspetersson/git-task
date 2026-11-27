@@ -311,11 +311,11 @@ async fn list_issues(
     pin!(stream);
     let mut count = 0;
     while let Some(issue) = stream.try_next().await.map_err(|e| e.to_string())? {
-        if issue.pull_request.is_some() {
-            continue;
-        }
         if limit.is_some() && count >= limit.unwrap() {
             break;
+        }
+        if issue.pull_request.is_some() {
+            continue;
         }
         count += 1;
         let mut props = HashMap::new();

@@ -24,6 +24,7 @@
 - SSH remotes are recognized when the GitLab base URL has a port
 - Jira multi-value custom fields are pushed as lists
 - Jira descriptions that differ only in markdown spelling are no longer re-sent on push
+- GitHub pull with `--limit` stops paging once the limit is reached
 
 ## [0.3.0] - 2026-10-29
 
