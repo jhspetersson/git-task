@@ -793,11 +793,14 @@ fn get_base_url() -> Option<String> {
     Some(result)
 }
 
+/// Holds the HTTP client shared by every call, so that connections are reused.
+static BASE_CONFIGURATION: LazyLock<Configuration> = LazyLock::new(Configuration::new);
+
 fn get_configuration(base_url: &String) -> Result<Configuration, String> {
     let email = get_jira_user()?;
     let token = get_token_from_env()?;
 
-    let mut config = Configuration::new();
+    let mut config = BASE_CONFIGURATION.clone();
     config.basic_auth = Some((email, Some(token)));
     config.base_path = base_url.trim_end_matches('/').to_string();
     Ok(config)

@@ -541,9 +541,18 @@ fn find_project_in_listing(redmine: &Redmine, project: &str) -> Result<u64, Stri
         .ok_or_else(|| format!("Project '{}' not found on Redmine server", project))
 }
 
+/// The HTTP client shared by every call, so that connections are reused.
+static HTTP_CLIENT: std::sync::OnceLock<redmine_api::reqwest::blocking::Client> = std::sync::OnceLock::new();
+
 fn get_redmine_instance(domain: &String) -> Result<Redmine, String> {
-    let client = redmine_api::reqwest::blocking::Client::builder().use_rustls_tls().build()
-        .map_err(|e| e.to_string())?;
+    let client = match HTTP_CLIENT.get() {
+        Some(client) => client.clone(),
+        None => {
+            let client = redmine_api::reqwest::blocking::Client::builder().use_rustls_tls().build()
+                .map_err(|e| e.to_string())?;
+            HTTP_CLIENT.get_or_init(|| client).clone()
+        }
+    };
     let url = get_base_url(domain)?;
     let api_key = get_api_key()?;
     Redmine::new(client, url.parse().map_err(|e| format!("Invalid Redmine URL '{url}': {e}"))?, &*api_key).map_err(|e| e.to_string())
