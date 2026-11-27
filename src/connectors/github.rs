@@ -395,6 +395,8 @@ async fn get_issue(
     let crab = get_octocrab_instance().await;
     let issue = crab.issues(user, repo).get(n).await;
     match issue {
+        // The issues API also serves pull requests, which are not tasks.
+        Ok(issue) if issue.pull_request.is_some() => Ok(None),
         Ok(issue) => {
             let mut props = HashMap::new();
             props.insert(String::from("name"), issue.title);

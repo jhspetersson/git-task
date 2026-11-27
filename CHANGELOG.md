@@ -29,6 +29,7 @@
 - Pull keeps local comments and subtasks that are not on the remote yet
 - Failed GitLab deletions are no longer reported as successful
 - GitHub labels are matched regardless of case
+- GitHub pull requests are no longer pulled or overwritten as tasks
 
 ## [0.3.0] - 2026-10-29
 
