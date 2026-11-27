@@ -768,6 +768,10 @@ fn import_remote_task(remote_task: Task, no_comments: bool, with_subtasks: bool,
             };
             let subtasks_equal = !with_subtasks
                 || subtasks_are_equal(local_task.get_subtasks(), &merged_subtasks);
+            let merged_comments = match (no_comments, remote_task.get_comments()) {
+                (false, Some(remote_comments)) => Some(merge_comments(local_task.get_comments(), remote_comments)),
+                _ => None,
+            };
             let labels_equal = !with_labels
                 || label_names(local_task.get_labels()) == label_names(remote_task.get_labels());
             let project_equal = match remote_task.get_property("project_id") {
@@ -783,7 +787,7 @@ fn import_remote_task(remote_task: Task, no_comments: bool, with_subtasks: bool,
             if local_task.get_property("name") == remote_task.get_property("name")
                 && local_task.get_property("description") == remote_task.get_property("description")
                 && local_task.get_property("status") == remote_task.get_property("status")
-                && (no_comments || comments_are_equal(local_task.get_comments(), remote_task.get_comments()))
+                && (no_comments || comments_are_equal(local_task.get_comments(), &merged_comments))
                 && subtasks_equal
                 && labels_equal
                 && project_equal
@@ -799,10 +803,8 @@ fn import_remote_task(remote_task: Task, no_comments: bool, with_subtasks: bool,
                 for (key, value) in extra_properties {
                     local_task.set_property(key, value);
                 }
-                if !no_comments {
-                    if let Some(comments) = remote_task.get_comments() {
-                        local_task.set_comments(comments.to_vec());
-                    }
+                if let Some(comments) = merged_comments {
+                    local_task.set_comments(comments);
                 }
                 if let Some(subtasks) = merged_subtasks {
                     local_task.set_subtasks(subtasks);
@@ -846,7 +848,18 @@ fn merge_subtasks(local: &Option<Vec<Subtask>>, remote: &[Subtask]) -> Vec<Subta
             },
             None => remote_subtask.clone(),
         }
-    }).collect()
+    }).chain(local.iter().flatten()
+        .filter(|subtask| !subtask.get_id().is_some_and(|id| remote.iter().any(|r| r.get_id().as_deref() == Some(id.as_str()))))
+        .cloned()
+    ).collect()
+}
+
+/// The remote comments, followed by the local ones the remote does not have: those have
+/// not been pushed yet.
+fn merge_comments(local: &Option<Vec<Comment>>, remote: &[Comment]) -> Vec<Comment> {
+    remote.iter().chain(local.iter().flatten()
+        .filter(|comment| !comment.get_id().is_some_and(|id| remote.iter().any(|r| r.get_id().as_deref() == Some(id.as_str()))))
+    ).cloned().collect()
 }
 
 fn subtasks_are_equal(local: &Option<Vec<Subtask>>, remote: &Option<Vec<Subtask>>) -> bool {
@@ -2383,6 +2396,46 @@ mod tests {
         assert_eq!(tasks_ref_target(&_repo), before, "nothing changed, so nothing must be written");
     }
 
+    #[test]
+    fn test_pull_task_keeps_local_comments_and_subtasks_the_remote_does_not_have() {
+        let _repo = gittask::testing::TestRepo::new();
+        let mut local = gittask::Task::new("Same".to_string(), "same".to_string(), "OPEN".to_string()).unwrap();
+        local.set_comments(vec![
+            Comment::new("100".to_string(), HashMap::new(), "old text".to_string()),
+            Comment::new("101".to_string(), HashMap::new(), "not pushed yet".to_string()),
+        ]);
+        local.add_subtask(Some("5".to_string()), "Child".to_string(), "OPEN".to_string(), HashMap::new()).unwrap();
+        local.add_subtask(Some("6".to_string()), "Local child".to_string(), "OPEN".to_string(), HashMap::new()).unwrap();
+        local.set_labels(vec![]);
+        let local = gittask::create_task(local).unwrap();
+        let id = local.get_id().unwrap();
+        let mut remote = local.clone();
+        remote.set_comments(vec![
+            Comment::new("100".to_string(), HashMap::new(), "new text".to_string()),
+            Comment::new("200".to_string(), HashMap::new(), "from the remote".to_string()),
+        ]);
+        let fake = FakeConnector::leaked_with_lookup(2, Ok(Some(remote)));
+        *fake.created_subtasks.lock().unwrap() = vec![Subtask::new(Some("5".to_string()), "Renamed child".to_string(), "OPEN".to_string(), HashMap::new())];
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+        let statuses = vec!["OPEN".to_string(), "CLOSED".to_string()];
+
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &statuses));
+
+        let pulled = gittask::find_task(&id).unwrap().unwrap();
+        let comments: Vec<(String, String)> = pulled.get_comments().clone().unwrap().iter().map(|c| (c.get_id().unwrap(), c.get_text())).collect();
+        assert_eq!(comments, vec![
+            ("100".to_string(), "new text".to_string()),
+            ("200".to_string(), "from the remote".to_string()),
+            ("101".to_string(), "not pushed yet".to_string()),
+        ]);
+        let subtasks: Vec<(String, String)> = pulled.get_subtasks().clone().unwrap().iter().map(|s| (s.get_id().unwrap(), s.get_name().to_string())).collect();
+        assert_eq!(subtasks, vec![("5".to_string(), "Renamed child".to_string()), ("6".to_string(), "Local child".to_string())]);
+
+        let before = tasks_ref_target(&_repo);
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &statuses));
+        assert_eq!(tasks_ref_target(&_repo), before, "a second pull has nothing left to merge");
+    }
+
     /// A local task with a subtask, and a connector serving the same task as the remote
     /// reports it: `remote_status` for the task and `remote_subtask_status` for the subtask.
     fn open_closed_fixture(local_status: &str, remote_status: &str, remote_subtask_status: &str, statuses_supported: bool) -> (String, &'static FakeConnector) {
@@ -2849,7 +2902,7 @@ mod tests {
             ("estimate".to_string(), "3d".to_string()),
             ("owner".to_string(), "alice".to_string()),
         ])).unwrap();
-        local.add_subtask(Some("6".to_string()), "Gone remotely".to_string(), "OPEN".to_string(), HashMap::new()).unwrap();
+        local.add_subtask(Some("6".to_string()), "Not on the remote".to_string(), "OPEN".to_string(), HashMap::new()).unwrap();
         let local = gittask::create_task(local).unwrap();
         let mut remote = remote_task(&local.get_id().unwrap());
         remote.set_property("name", "Parent");
@@ -2867,7 +2920,8 @@ mod tests {
         assert_eq!(summary, vec![
             ("5".to_string(), "Child renamed".to_string(), "CLOSED".to_string()),
             ("7".to_string(), "New child".to_string(), "OPEN".to_string()),
-        ], "the remote decides which subtasks exist and what they are called");
+            ("6".to_string(), "Not on the remote".to_string(), "OPEN".to_string()),
+        ], "the remote decides what its subtasks are called, a subtask it does not have is kept as not pushed yet");
         assert_eq!(subtasks[0].get_property("estimate").map(String::as_str), Some("3d"), "a property the connector does not manage must survive the pull");
         assert_eq!(subtasks[0].get_property("owner").map(String::as_str), Some("alice"));
         assert_eq!(subtasks[0].get_property("created").map(String::as_str), Some("123"), "properties the remote provides are taken from it");

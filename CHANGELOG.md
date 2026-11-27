@@ -26,6 +26,7 @@
 - Jira multi-value custom fields are pushed as lists
 - Jira descriptions that differ only in markdown spelling are no longer re-sent on push
 - GitHub pull with `--limit` stops paging once the limit is reached
+- Pull keeps local comments and subtasks that are not on the remote yet
 
 ## [0.3.0] - 2026-10-29
 
