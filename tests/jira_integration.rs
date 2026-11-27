@@ -269,6 +269,17 @@ impl Jira {
         }
     }
 
+    /// Waits until the JQL index knows the issue in the given status: a transition shows
+    /// up in searches later than the issue itself does.
+    fn wait_for_status(&self, key: &str, status: &str) {
+        let jql = format!("key = {key} AND status = \"{status}\"");
+        let started = Instant::now();
+        while self.search(&jql).is_empty() {
+            assert!(started.elapsed() < SEARCH_TIMEOUT, "issue {key} did not show up as {status} in JQL search within {SEARCH_TIMEOUT:?}");
+            sleep(Duration::from_secs(3));
+        }
+    }
+
     /// The number of issues whose summary is exactly `summary`, once the index has caught up with `known`.
     fn count_with_summary(&self, project: &str, summary: &str, known: &[String]) -> usize {
         self.wait_for_search(known);
@@ -693,6 +704,8 @@ fn pull_open_imports_only_open_issues() {
     cleanup.track(&done);
     jira.transition(&done, jira.done_status());
     jira.wait_for_search(&[open.clone(), in_progress.clone(), done.clone()]);
+    jira.wait_for_status(&in_progress, jira.in_progress_status());
+    jira.wait_for_status(&done, jira.done_status());
     let repo = local_repo(&jira);
 
     run(&jira, &repo, &["pull", "--open"]);
@@ -718,6 +731,8 @@ fn pull_status_imports_only_issues_in_that_status() {
     cleanup.track(&done);
     jira.transition(&done, jira.done_status());
     jira.wait_for_search(&[open.clone(), in_progress.clone(), done.clone()]);
+    jira.wait_for_status(&in_progress, jira.in_progress_status());
+    jira.wait_for_status(&done, jira.done_status());
 
     let repo = local_repo(&jira);
     run(&jira, &repo, &["pull", "--status", &Jira::local_status(jira.in_progress_status())]);
