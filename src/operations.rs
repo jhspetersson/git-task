@@ -1091,7 +1091,7 @@ fn push_task(
         let properties_changed = connector.supports_custom_properties() && local_task.get_all_properties().iter()
             .filter(|(name, _)| !BUILT_IN_PROPERTIES.contains(&name.as_str()))
             .any(|(name, local_value)| remote_task.get_property(name).map(String::as_str).unwrap_or("") != local_value);
-        if local_name != remote_name || local_text != remote_text || status_changed || labels_changed || project_changed || properties_changed {
+        if local_name != remote_name || !connector.same_description(local_text, remote_text) || status_changed || labels_changed || project_changed || properties_changed {
             anything_synced = true;
             if status_changed {
                 println!("{}: {} -> {}", id, status_manager.format_status(remote_status, no_color), status_manager.format_status(local_status, no_color));

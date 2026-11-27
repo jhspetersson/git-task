@@ -63,6 +63,10 @@ pub trait RemoteConnector {
     fn remote_for_project(&self, url: &str, project: &str) -> Option<(String, String)> {
         self.supports_remotes(url).into_iter().find(|(_, p)| p.eq_ignore_ascii_case(project))
     }
+    fn same_description(&self, local: &str, remote: &str) -> bool {
+        local == remote
+    }
+
     fn list_remote_tasks(&self, user: &String, repo: &String, with_comments: bool, with_labels: bool, limit: Option<usize>, state: RemoteTaskState, task_statuses: &Vec<String>) -> Result<Vec<Task>, String>;
     fn get_remote_task(&self, user: &String, repo: &String, task_id: &String, with_comments: bool, with_labels: bool, task_statuses: &Vec<String>) -> Result<Option<Task>, String>;
     fn create_remote_task(&self, user: &String, repo: &String, task: &Task) -> Result<String, String>;

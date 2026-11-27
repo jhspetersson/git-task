@@ -56,6 +56,10 @@ impl RemoteConnector for JiraRemoteConnector {
         true
     }
 
+    fn same_description(&self, local: &str, remote: &str) -> bool {
+        descriptions_match(local, remote)
+    }
+
     fn fields_config_option(&self) -> Option<String> {
         Some("task.jira.fields".to_string())
     }
@@ -883,6 +887,15 @@ fn format_adf(text: &str) -> serde_json::Value {
     adf::markdown_to_adf(text)
 }
 
+fn descriptions_match(local: &str, remote: &str) -> bool {
+    if local == remote {
+        return true;
+    }
+    let normalize = |text: &str| parse_adf(&format_adf(text));
+    let local = normalize(local);
+    local == remote || local == normalize(remote)
+}
+
 /// The remote state of the fields `update_remote_task` may write.
 struct CurrentFields {
     summary: Option<String>,
@@ -1087,7 +1100,7 @@ fn changed_fields(
     if current.summary.as_deref() != Some(name) {
         fields.insert("summary".to_string(), serde_json::json!(name));
     }
-    if current.description != description {
+    if !descriptions_match(description, &current.description) {
         fields.insert("description".to_string(), format_adf(description));
     }
     if let Some(labels) = labels {
@@ -1845,6 +1858,38 @@ mod tests {
         let fields = changed_fields(&remote, "Title", "edited body", None, &properties, &mappings).unwrap();
         assert_eq!(fields.len(), 1);
         assert_eq!(fields["description"], format_adf("edited body"));
+    }
+
+    #[test]
+    fn test_update_keeps_a_description_that_differs_only_in_markdown_spelling() {
+        let (properties, mappings) = no_custom_fields();
+        let remote = "Intro
+
+- one
+- two
+
+**bold** and *em*";
+        for local in ["Intro
+
+* one
+* two
+
+__bold__ and _em_", "Intro
+
+- one
+- two
+
+**bold** and *em*
+"] {
+            let fields = changed_fields(&current("Name", remote, &[]), "Name", local, None, &properties, &mappings).unwrap();
+            assert!(fields.is_empty(), "{local:?} is the same document and must not replace it: {fields:?}");
+        }
+
+        let fields = changed_fields(&current("Name", remote, &[]), "Name", "Intro
+
+* one
+* three", None, &properties, &mappings).unwrap();
+        assert!(fields.contains_key("description"), "a real edit must still be sent");
     }
 
     #[test]

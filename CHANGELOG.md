@@ -22,6 +22,7 @@
 - More GitHub remote URL forms are recognized, such as URLs with credentials or an SSH port
 - SSH remotes are recognized when the GitLab base URL has a port
 - Jira multi-value custom fields are pushed as lists
+- Jira descriptions that differ only in markdown spelling are no longer re-sent on push
 
 ## [0.3.0] - 2026-10-29
 
