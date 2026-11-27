@@ -100,7 +100,7 @@ impl RemoteConnector for GithubRemoteConnector {
 
     fn create_remote_task(&self, user: &String, repo: &String, task: &Task) -> Result<String, String> {
         match get_token_from_env() {
-            Some(_) => RUNTIME.block_on(create_issue(user, repo, task)),
+            Some(_) => RUNTIME.block_on(create_issue(user, repo, task)).map(|issue| issue.number.to_string()),
             None => Err("Could not find GITHUB_TOKEN environment variable.".to_string())
         }
     }
@@ -257,10 +257,10 @@ impl RemoteConnector for GithubRemoteConnector {
             ]),
         ).map_err(|e| e.to_string())?;
 
-        let sub_number: u64 = RUNTIME.block_on(create_issue(user, repo, &task))?
-            .parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+        let sub_issue = RUNTIME.block_on(create_issue(user, repo, &task))?;
+        let sub_number = sub_issue.number;
 
-        RUNTIME.block_on(add_sub_issue(user, repo, parent_number, sub_number))
+        RUNTIME.block_on(add_sub_issue(user, repo, parent_number, sub_issue.id))
             .map_err(|e| format!("Issue #{sub_number} was created but could not be linked to #{parent_number}: {e}"))?;
 
         Ok(sub_number.to_string())
@@ -430,7 +430,7 @@ async fn get_issue(
     }
 }
 
-async fn create_issue(user: &String, repo: &String, task: &Task) -> Result<String, String> {
+async fn create_issue(user: &String, repo: &String, task: &Task) -> Result<octocrab::models::issues::Issue, String> {
     let crab = get_octocrab_instance().await;
     let crab_issues = crab.issues(user, repo);
     let name = task.get_property("name").ok_or_else(|| "Task has no name".to_string())?;
@@ -445,10 +445,7 @@ async fn create_issue(user: &String, repo: &String, task: &Task) -> Result<Strin
             create_builder = create_builder.labels(labels);
         }
     }
-    match create_builder.send().await {
-        Ok(issue) => Ok(issue.number.to_string()),
-        Err(e) => Err(e.to_string())
-    }
+    create_builder.send().await.map_err(|e| e.to_string())
 }
 
 async fn create_comment(user: &String, repo: &String, task_id: &String, comment: &Comment) -> Result<String, String> {
@@ -576,20 +573,8 @@ async fn get_issue_id(user: &String, repo: &String, n: u64) -> Result<String, St
 
 async fn list_sub_issues(user: &String, repo: &String, n: u64, task_statuses: &Vec<String>) -> Result<Vec<Subtask>, String> {
     let crab = get_octocrab_instance().await;
-    let per_page = 100;
-    let mut issues: Vec<octocrab::models::issues::Issue> = vec![];
-    for page in 1.. {
-        let url = format!("/repos/{user}/{repo}/issues/{n}/sub_issues?per_page={per_page}&page={page}");
-        let batch: Vec<octocrab::models::issues::Issue> = crab
-            .get::<Vec<octocrab::models::issues::Issue>, _, ()>(url, None)
-            .await
-            .map_err(|e| e.to_string())?;
-        let last_page = batch.len() < per_page;
-        issues.extend(batch);
-        if last_page {
-            break;
-        }
-    }
+    let first_page = crab.issues(user, repo).list_sub_issues(n).per_page(100).send().await.map_err(|e| e.to_string())?;
+    let issues = crab.all_pages(first_page).await.map_err(|e| e.to_string())?;
 
     let empty_string = String::new();
     let open_status = task_statuses.first().unwrap_or(&empty_string);
@@ -612,12 +597,9 @@ async fn get_issue_database_id(user: &String, repo: &String, n: u64) -> Result<o
         .map_err(|e| e.to_string())
 }
 
-async fn add_sub_issue(user: &String, repo: &String, parent: u64, sub: u64) -> Result<(), String> {
-    let sub_id = get_issue_database_id(user, repo, sub).await?;
+async fn add_sub_issue(user: &String, repo: &String, parent: u64, sub_id: octocrab::models::IssueId) -> Result<(), String> {
     let crab = get_octocrab_instance().await;
-    let url = format!("/repos/{user}/{repo}/issues/{parent}/sub_issues");
-    let body = serde_json::json!({ "sub_issue_id": sub_id });
-    crab.post::<_, serde_json::Value>(url, Some(&body))
+    crab.issues(user, repo).add_sub_issue(parent, sub_id, None)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -626,9 +608,7 @@ async fn add_sub_issue(user: &String, repo: &String, parent: u64, sub: u64) -> R
 async fn remove_sub_issue(user: &String, repo: &String, parent: u64, sub: u64) -> Result<(), String> {
     let sub_id = get_issue_database_id(user, repo, sub).await?;
     let crab = get_octocrab_instance().await;
-    let url = format!("/repos/{user}/{repo}/issues/{parent}/sub_issue");
-    let body = serde_json::json!({ "sub_issue_id": sub_id });
-    crab.delete::<serde_json::Value, _, _>(url, Some(&body))
+    crab.issues(user, repo).remove_sub_issue(parent, sub_id)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())

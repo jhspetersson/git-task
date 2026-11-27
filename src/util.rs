@@ -431,7 +431,7 @@ pub fn format_datetime(seconds: u64) -> String {
     }
 
     match i64::try_from(seconds).ok().and_then(|seconds| Timestamp::from_second(seconds).ok()) {
-        Some(timestamp) => timestamp.to_zoned(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
+        Some(timestamp) => timestamp.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
         None => String::new(),
     }
 }

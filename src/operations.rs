@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use nu_ansi_term::Color::DarkGray;
 use regex::Regex;
 
@@ -589,7 +589,7 @@ fn task_matches(
         let created = task.get_property("created")
             .and_then(|created| created.parse::<i64>().ok())
             .and_then(|ts| Timestamp::from_second(ts).ok())
-            .map(|ts| ts.to_zoned(TimeZone::system()));
+            .map(|ts| ts.to_zoned_datetime(TimeZone::system()));
         if let Some(created) = created {
             if !created_within(&created, from, until) {
                 return Ok(false);
@@ -635,7 +635,7 @@ fn has_single_quote_outside_strings(filter: &str) -> bool {
     false
 }
 
-fn created_within(created: &Zoned, from: &Option<Date>, until: &Option<Date>) -> bool {
+fn created_within(created: &ZonedDateTime, from: &Option<Date>, until: &Option<Date>) -> bool {
     let day = created.date();
     from.is_none_or(|from| day >= from) && until.is_none_or(|until| day <= until)
 }
@@ -2251,16 +2251,16 @@ mod tests {
         let from = parse_date(Some("2024-03-10".to_string()));
         let until = parse_date(Some("2024-03-12".to_string()));
 
-        let noon_on_the_until_day = jiff::civil::date(2024, 3, 12).at(12, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
+        let noon_on_the_until_day = jiff::civil::date(2024, 3, 12).at(12, 0, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap();
         assert!(created_within(&noon_on_the_until_day, &from, &until), "--until is documented as inclusive");
-        let last_second_of_the_until_day = jiff::civil::date(2024, 3, 12).at(23, 59, 59, 0).to_zoned(TimeZone::system()).unwrap();
+        let last_second_of_the_until_day = jiff::civil::date(2024, 3, 12).at(23, 59, 59, 0).to_zoned_datetime(TimeZone::system()).unwrap();
         assert!(created_within(&last_second_of_the_until_day, &from, &until));
-        let next_day = jiff::civil::date(2024, 3, 13).at(0, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
+        let next_day = jiff::civil::date(2024, 3, 13).at(0, 0, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap();
         assert!(!created_within(&next_day, &from, &until));
 
-        let noon_on_the_from_day = jiff::civil::date(2024, 3, 10).at(12, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
+        let noon_on_the_from_day = jiff::civil::date(2024, 3, 10).at(12, 0, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap();
         assert!(created_within(&noon_on_the_from_day, &from, &until));
-        let before_the_from_day = jiff::civil::date(2024, 3, 9).at(23, 59, 59, 0).to_zoned(TimeZone::system()).unwrap();
+        let before_the_from_day = jiff::civil::date(2024, 3, 9).at(23, 59, 59, 0).to_zoned_datetime(TimeZone::system()).unwrap();
         assert!(!created_within(&before_the_from_day, &from, &until));
 
         assert!(created_within(&next_day, &from, &None), "no upper bound");
