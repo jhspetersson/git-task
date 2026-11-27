@@ -50,12 +50,6 @@ struct GitlabLabel {
     description: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct DeleteIssueResult {}
-
-#[derive(Deserialize)]
-struct DeleteIssueNoteResult {}
-
 impl RemoteConnector for GitlabRemoteConnector {
     fn type_name(&self) -> &str {
         "gitlab"
@@ -328,13 +322,7 @@ impl RemoteConnector for GitlabRemoteConnector {
         let mut endpoint = gitlab::api::projects::issues::DeleteIssue::builder();
         let endpoint = endpoint.project(user.to_string() + "/" + repo).issue(iid);
         let endpoint = endpoint.build().unwrap();
-        match endpoint.query(&client) {
-            Ok(result) => {
-                let _: DeleteIssueResult = result;
-                Ok(())
-            },
-            Err(e) => if e.to_string().contains("204") { Ok(()) } else { Err(e.to_string()) }
-        }
+        gitlab::api::ignore(endpoint).query(&client).map_err(|e| e.to_string())
     }
 
     fn delete_remote_comment(&self, user: &String, repo: &String, task_id: &String, comment_id: &String) -> Result<(), String> {
@@ -345,13 +333,7 @@ impl RemoteConnector for GitlabRemoteConnector {
         let endpoint = endpoint.project(user.to_string() + "/" + repo).issue(iid);
         endpoint.note(note_id);
         let endpoint = endpoint.build().unwrap();
-        match endpoint.query(&client) {
-            Ok(result) => {
-                let _: DeleteIssueNoteResult = result;
-                Ok(())
-            },
-            Err(e) => if e.to_string().contains("204") { Ok(()) } else { Err(e.to_string()) }
-        }
+        gitlab::api::ignore(endpoint).query(&client).map_err(|e| e.to_string())
     }
 
     fn delete_remote_label(
