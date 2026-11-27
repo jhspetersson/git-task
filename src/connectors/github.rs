@@ -21,7 +21,14 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 });
 
 static REMOTE_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new("((https://)|(git@))github.com[/:](?P<user>[a-zA-Z0-9._-]+)/(?P<repo>[a-zA-Z0-9._-]+?)(\\.git)?/?$").unwrap()
+    // Either a URL (`https://`, `http://` or `ssh://`, optionally with credentials, a `www.` or
+    // `ssh.` host prefix and a port) or the scp-like `[user@]github.com:owner/repo` form.
+    Regex::new(concat!(
+        "(?i)^(?:",
+        "(?:https?|ssh)://(?:[^@/\\s]+@)?(?:www\\.|ssh\\.)?github\\.com(?::\\d+)?/",
+        "|(?:[^@/:\\s]+@)?github\\.com:",
+        ")(?P<user>[a-zA-Z0-9._-]+)/(?P<repo>[a-zA-Z0-9._-]+?)(?:\\.git)?/?$",
+    )).unwrap()
 });
 
 static CRAB: LazyLock<Arc<Octocrab>> = LazyLock::new(|| {
@@ -656,6 +663,46 @@ mod test {
         assert_eq!(connector.supports_remote("git@github.com:VIK-777/java-telegram-meetup-bot.git"), Some(("VIK-777".to_string(), "java-telegram-meetup-bot".to_string())));
         assert_eq!(connector.supports_remote("https://github.com/jhspetersson/fselect.git"), Some(("jhspetersson".to_string(), "fselect".to_string())));
         assert_eq!(connector.supports_remote("https://github.com/jhspetersson/fselect"), Some(("jhspetersson".to_string(), "fselect".to_string())));
+    }
+
+    #[test]
+    fn test_remote_url_forms() {
+        let connector = GithubRemoteConnector {};
+        let expected = Some(("owner".to_string(), "repo".to_string()));
+
+        for url in [
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo.git/",
+            "https://user@github.com/owner/repo.git",
+            "https://x-access-token:ghp_abc123@github.com/owner/repo.git",
+            "https://GitHub.com/owner/repo.git",
+            "https://www.github.com/owner/repo.git",
+            "http://github.com/owner/repo.git",
+            "git@github.com:owner/repo.git",
+            "org-123@github.com:owner/repo.git",
+            "github.com:owner/repo.git",
+            "ssh://git@github.com/owner/repo.git",
+            "ssh://git@github.com:22/owner/repo.git",
+            "ssh://git@ssh.github.com:443/owner/repo.git",
+        ] {
+            assert_eq!(connector.supports_remote(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn test_remote_url_rejects_other_hosts() {
+        let connector = GithubRemoteConnector {};
+
+        for url in [
+            "git@githubXcom:owner/repo.git",
+            "https://notgithub.com/owner/repo.git",
+            "https://github.com.example.org/owner/repo.git",
+            "https://example.org/github.com/owner/repo.git",
+            "git://github.com/owner/repo.git",
+            "git@gitlab.com:owner/repo.git",
+        ] {
+            assert_eq!(connector.supports_remote(url), None, "{url}");
+        }
     }
 
     #[test]

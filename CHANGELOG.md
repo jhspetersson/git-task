@@ -13,6 +13,7 @@
 - Custom properties no longer force an update on every push to GitHub and GitLab
 - GitHub and GitLab sync keeps local statuses such as `IN_PROGRESS`
 - Jira and Redmine push ignores status spelling differences such as `IN_PROGRESS` and `In Progress`
+- More GitHub remote URL forms are recognized, such as URLs with credentials or an SSH port
 
 ## [0.3.0] - 2026-10-29
 
