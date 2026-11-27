@@ -1370,7 +1370,7 @@ fn find_transition(transitions: &[IssueTransition], wanted_status: &str) -> Resu
 }
 
 async fn transition_issue(config: &Configuration, issue_key: &str, local_status: &str, remote_status: &str) -> Result<(), String> {
-    if local_status.is_empty() || local_status == remote_status {
+    if local_status.is_empty() || status_names_match(local_status, remote_status) {
         return Ok(());
     }
     let transitions = issues_api::get_transitions(config, issue_key, None, None, None, None, None)
@@ -1537,6 +1537,30 @@ mod tests {
 
         assert_eq!(result, Err("Project NOSUB has no sub-task issue type".to_string()), "the type is found by its sub-task flag, not by its name");
         assert!(!requests.lock().unwrap().contains(&"POST /rest/api/3/issue".to_string()), "nothing must be created without a type");
+    }
+
+    #[test]
+    fn test_transition_issue_does_nothing_when_the_status_differs_only_in_spelling() {
+        let (config, requests) = stub_jira(|_, _| (404, String::new()));
+
+        let result = RUNTIME.block_on(transition_issue(&config, "ABC-1", "IN_PROGRESS", "In Progress"));
+
+        assert_eq!(result, Ok(()), "IN_PROGRESS is the status Jira spells In Progress");
+        assert!(requests.lock().unwrap().is_empty(), "no transition must be looked up: {:?}", requests.lock().unwrap());
+    }
+
+    #[test]
+    fn test_transition_issue_still_transitions_to_another_status() {
+        let (config, requests) = stub_jira(|method, path| match (method, path) {
+            ("GET", "/rest/api/3/issue/ABC-1/transitions") => (200, r#"{"transitions":[{"id":"31","to":{"name":"Done"}}]}"#.to_string()),
+            ("POST", "/rest/api/3/issue/ABC-1/transitions") => (204, String::new()),
+            _ => (404, String::new()),
+        });
+
+        let result = RUNTIME.block_on(transition_issue(&config, "ABC-1", "DONE", "In Progress"));
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(*requests.lock().unwrap(), vec!["GET /rest/api/3/issue/ABC-1/transitions".to_string(), "POST /rest/api/3/issue/ABC-1/transitions".to_string()]);
     }
 
     #[test]

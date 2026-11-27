@@ -12,6 +12,7 @@
 - Built-in properties can no longer be renamed
 - Custom properties no longer force an update on every push to GitHub and GitLab
 - GitHub and GitLab sync keeps local statuses such as `IN_PROGRESS`
+- Jira and Redmine push ignores status spelling differences such as `IN_PROGRESS` and `In Progress`
 
 ## [0.3.0] - 2026-10-29
 

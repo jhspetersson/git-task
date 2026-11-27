@@ -319,7 +319,7 @@ impl RemoteConnector for RedmineRemoteConnector {
             RemoteTaskState::All => (String::new(), String::new()),
         };
 
-        if !local_status.is_empty() && !remote_status.is_empty() && local_status != remote_status {
+        if status_needs_update(&local_status, &remote_status) {
             match get_status_id_by_name(&redmine, &local_status)? {
                 Some(status_id) => { builder.status_id(status_id); },
                 None => eprintln!("WARNING: no Redmine status matches '{local_status}', remote status left as '{remote_status}'"),
@@ -559,6 +559,12 @@ fn subtask_status_id(redmine: &Redmine, subtask: &Subtask) -> Result<Option<u64>
         eprintln!("WARNING: no Redmine status matches '{status}', remote subtask status left unchanged");
     }
     Ok(status_id)
+}
+
+/// Whether the remote status has to be written: a local status that differs from the
+/// remote one in more than spelling (`IN_PROGRESS` is Redmine's `In Progress`).
+fn status_needs_update(local_status: &str, remote_status: &str) -> bool {
+    !local_status.is_empty() && !remote_status.is_empty() && !status_names_match(local_status, remote_status)
 }
 
 fn get_status_id_by_name(redmine: &Redmine, name: &str) -> Result<Option<u64>, String> {
@@ -812,6 +818,15 @@ fn append_journals_as_comments(issue: &Issue, task: &mut Task) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_needs_update_ignores_spelling_differences() {
+        assert!(!status_needs_update("IN_PROGRESS", "In Progress"));
+        assert!(!status_needs_update("New", "New"));
+        assert!(status_needs_update("CLOSED", "In Progress"));
+        assert!(!status_needs_update("", "New"), "no local status leaves the remote one alone");
+        assert!(!status_needs_update("CLOSED", ""));
+    }
 
     fn stub_redmine(handler: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> (Redmine, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
