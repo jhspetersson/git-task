@@ -852,7 +852,6 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 name = "git-task"
 version = "0.3.0"
 dependencies = [
- "chrono",
  "clap",
  "enable-ansi-support",
  "evalexpr",
@@ -860,6 +859,7 @@ dependencies = [
  "git2",
  "gitlab",
  "graphql_client 0.16.0",
+ "jiff",
  "jira_v3_openapi",
  "nu-ansi-term",
  "octocrab",

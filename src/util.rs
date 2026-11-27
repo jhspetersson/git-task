@@ -3,9 +3,10 @@ use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::iter::Iterator;
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use nu_ansi_term::{Color, Style};
 use nu_ansi_term::Color::{Black, Blue, Cyan, DarkGray, Default, Fixed, Green, LightBlue, LightCyan, LightGray, LightGreen, LightMagenta, LightPurple, LightRed, LightYellow, Magenta, Purple, Red, White, Yellow};
 
@@ -429,13 +430,14 @@ pub fn format_datetime(seconds: u64) -> String {
         return String::new();
     }
 
-    let seconds = UNIX_EPOCH + Duration::from_secs(seconds);
-    let datetime = DateTime::<Local>::from(seconds);
-    datetime.format("%Y-%m-%d %H:%M").to_string()
+    match i64::try_from(seconds).ok().and_then(|seconds| Timestamp::from_second(seconds).ok()) {
+        Some(timestamp) => timestamp.to_zoned(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
+        None => String::new(),
+    }
 }
 
-pub fn parse_date(date: Option<String>) -> Option<NaiveDate> {
-    date.and_then(|date| NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
+pub fn parse_date(date: Option<String>) -> Option<Date> {
+    date.and_then(|date| Date::strptime("%Y-%m-%d", &date).ok())
 }
 
 pub fn parse_bool(value: &str) -> Result<bool, String> {
@@ -447,8 +449,8 @@ pub fn parse_bool(value: &str) -> Result<bool, String> {
 }
 
 pub fn parse_datetime_to_seconds(datetime: String) -> String {
-    match DateTime::parse_from_rfc3339(&datetime) {
-        Ok(dt) => dt.with_timezone(&Utc).timestamp().to_string(),
+    match datetime.parse::<Timestamp>() {
+        Ok(timestamp) => timestamp.as_second().to_string(),
         Err(_) => {
             eprintln!("WARNING: could not parse datetime '{datetime}'");
             String::new()
@@ -835,6 +837,33 @@ mod tests {
             parse_datetime_to_seconds("not-a-datetime".to_string())
         });
         assert!(result.is_ok(), "parse_datetime_to_seconds should not panic on invalid input");
+    }
+
+    #[test]
+    fn test_parse_datetime_to_seconds_rfc3339() {
+        assert_eq!(parse_datetime_to_seconds("2023-11-14T22:13:20Z".to_string()), "1700000000");
+        assert_eq!(parse_datetime_to_seconds("2023-11-14T22:13:20.123Z".to_string()), "1700000000");
+        assert_eq!(parse_datetime_to_seconds("2023-11-15T00:13:20.000+02:00".to_string()), "1700000000");
+    }
+
+    #[test]
+    fn test_format_datetime() {
+        assert_eq!(format_datetime(0), "");
+        assert_eq!(format_datetime(1700000000).len(), "2023-11-14 22:13".len());
+        assert!(format_datetime(1700000000).starts_with("2023-11-1"));
+    }
+
+    #[test]
+    fn test_format_datetime_out_of_range_does_not_panic() {
+        assert_eq!(format_datetime(99999999999999999), "");
+        assert_eq!(format_datetime(u64::MAX), "");
+    }
+
+    #[test]
+    fn test_parse_date_valid() {
+        assert_eq!(parse_date(Some("2024-03-12".to_string())), Some(jiff::civil::date(2024, 3, 12)));
+        assert_eq!(parse_date(Some("2024-02-30".to_string())), None);
+        assert_eq!(parse_date(None), None);
     }
 
     #[test]

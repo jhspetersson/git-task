@@ -6,7 +6,9 @@ pub(crate) mod subtask;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use nu_ansi_term::Color::DarkGray;
 use regex::Regex;
 
@@ -528,8 +530,8 @@ fn task_matches(
     statuses: &Option<Vec<String>>,
     keyword: &Option<String>,
     filter: &Option<String>,
-    from: &Option<NaiveDate>,
-    until: &Option<NaiveDate>,
+    from: &Option<Date>,
+    until: &Option<Date>,
     author: &Option<String>,
     prop_manager: &PropertyManager,
 ) -> bool {
@@ -581,8 +583,9 @@ fn task_matches(
 
     if from.is_some() || until.is_some() {
         let created = task.get_property("created")
-            .and_then(|created| created.parse().ok())
-            .and_then(|ts| Local.timestamp_opt(ts, 0).single());
+            .and_then(|created| created.parse::<i64>().ok())
+            .and_then(|ts| Timestamp::from_second(ts).ok())
+            .map(|ts| ts.to_zoned(TimeZone::system()));
         if let Some(created) = created {
             if !created_within(&created, from, until) {
                 return false;
@@ -604,8 +607,8 @@ fn task_matches(
     true
 }
 
-fn created_within(created: &DateTime<Local>, from: &Option<NaiveDate>, until: &Option<NaiveDate>) -> bool {
-    let day = created.date_naive();
+fn created_within(created: &Zoned, from: &Option<Date>, until: &Option<Date>) -> bool {
+    let day = created.date();
     from.is_none_or(|from| day >= from) && until.is_none_or(|until| day <= until)
 }
 
@@ -2072,16 +2075,16 @@ mod tests {
         let from = parse_date(Some("2024-03-10".to_string()));
         let until = parse_date(Some("2024-03-12".to_string()));
 
-        let noon_on_the_until_day = Local.with_ymd_and_hms(2024, 3, 12, 12, 0, 0).unwrap();
+        let noon_on_the_until_day = jiff::civil::date(2024, 3, 12).at(12, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
         assert!(created_within(&noon_on_the_until_day, &from, &until), "--until is documented as inclusive");
-        let last_second_of_the_until_day = Local.with_ymd_and_hms(2024, 3, 12, 23, 59, 59).unwrap();
+        let last_second_of_the_until_day = jiff::civil::date(2024, 3, 12).at(23, 59, 59, 0).to_zoned(TimeZone::system()).unwrap();
         assert!(created_within(&last_second_of_the_until_day, &from, &until));
-        let next_day = Local.with_ymd_and_hms(2024, 3, 13, 0, 0, 0).unwrap();
+        let next_day = jiff::civil::date(2024, 3, 13).at(0, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
         assert!(!created_within(&next_day, &from, &until));
 
-        let noon_on_the_from_day = Local.with_ymd_and_hms(2024, 3, 10, 12, 0, 0).unwrap();
+        let noon_on_the_from_day = jiff::civil::date(2024, 3, 10).at(12, 0, 0, 0).to_zoned(TimeZone::system()).unwrap();
         assert!(created_within(&noon_on_the_from_day, &from, &until));
-        let before_the_from_day = Local.with_ymd_and_hms(2024, 3, 9, 23, 59, 59).unwrap();
+        let before_the_from_day = jiff::civil::date(2024, 3, 9).at(23, 59, 59, 0).to_zoned(TimeZone::system()).unwrap();
         assert!(!created_within(&before_the_from_day, &from, &until));
 
         assert!(created_within(&next_day, &from, &None), "no upper bound");

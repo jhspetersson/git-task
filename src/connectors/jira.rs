@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use chrono::DateTime;
+use jiff::Timestamp;
 use jira_v3_openapi::{apis::configuration::Configuration, apis::issues_api};
 use jira_v3_openapi::apis::{issue_comments_api, issue_fields_api, issue_search_api, projects_api};
 use jira_v3_openapi::models::IssueTransition;
@@ -1395,6 +1395,14 @@ async fn transition_issue(config: &Configuration, issue_key: &str, local_status:
 mod tests {
     use super::*;
 
+    #[test]
+    fn parse_to_unix_timestamp_reads_jira_datetimes() {
+        assert_eq!(parse_to_unix_timestamp("2023-11-14T22:13:20.000+0000"), Ok("1700000000".to_string()));
+        assert_eq!(parse_to_unix_timestamp("2023-11-15T00:13:20.123+0200"), Ok("1700000000".to_string()));
+        assert_eq!(parse_to_unix_timestamp("2023-11-14T17:13:20.000-0500"), Ok("1700000000".to_string()));
+        assert!(parse_to_unix_timestamp("not a date").is_err());
+    }
+
     fn transition(id: &str, target: &str) -> IssueTransition {
         IssueTransition {
             id: Some(id.to_string()),
@@ -2013,12 +2021,10 @@ fn parse_author(author: &serde_json::Value) -> String {
 }
 
 fn parse_to_unix_timestamp(date_str: &str) -> Result<String, String> {
-    let dt = DateTime::parse_from_str(date_str, "%Y-%m-%dT%H:%M:%S%.3f%z")
+    let timestamp = Timestamp::strptime("%Y-%m-%dT%H:%M:%S%.f%z", date_str)
         .map_err(|e| e.to_string())?;
 
-    let timestamp = dt.timestamp();
-
-    Ok(timestamp.to_string())
+    Ok(timestamp.as_second().to_string())
 }
 
 // The embedded "comment" field is a paginated container; Jira returns only the first page in it.
