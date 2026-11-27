@@ -222,6 +222,10 @@ impl RemoteConnector for GithubRemoteConnector {
         true
     }
 
+    fn supports_statuses(&self) -> bool {
+        false
+    }
+
     fn list_remote_subtasks(&self, user: &String, repo: &String, task_id: &String, task_statuses: &Vec<String>) -> Result<Vec<Subtask>, String> {
         RUNTIME.block_on(list_sub_issues(user, repo, task_id.parse().map_err(|e: std::num::ParseIntError| e.to_string())?, task_statuses))
     }

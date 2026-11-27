@@ -11,6 +11,7 @@
 - Invalid `--filter` expressions are reported instead of listing nothing
 - Built-in properties can no longer be renamed
 - Custom properties no longer force an update on every push to GitHub and GitLab
+- GitHub and GitLab sync keeps local statuses such as `IN_PROGRESS`
 
 ## [0.3.0] - 2026-10-29
 

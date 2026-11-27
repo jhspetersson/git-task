@@ -503,6 +503,7 @@ fn pull_targets(
                                 }
                             }
                         }
+                        keep_local_statuses(&connector, task_statuses, &mut task);
                         match import_remote_task(task, no_comments, fetch_subtasks, fetch_labels) {
                             Ok(Some(task)) => to_write.push(task),
                             Ok(None) => println!("Task ID {task_id} skipped, nothing to update"),
@@ -677,6 +678,7 @@ fn pull_task(
                     }
                 }
             }
+            keep_local_statuses(connector, task_statuses, &mut task);
             match import_remote_task(task, no_comments, fetch_subtasks, fetch_labels) {
                 Ok(Some(task)) => success &= write_imported_tasks(vec![task]),
                 Ok(None) => println!("Task ID {id} skipped, nothing to update"),
@@ -696,6 +698,53 @@ fn pull_task(
         }
     }
     success
+}
+
+/// For a connector whose issues are only open or closed: whether a local status is of
+/// the same kind as the remote one (`task_statuses` ends with the status a closed issue
+/// is given), so that e.g. a local IN_PROGRESS is in sync with an open issue.
+fn same_remote_state(
+    connector: &Box<&'static dyn RemoteConnector>,
+    status_manager: &StatusManager,
+    task_statuses: &Vec<String>,
+    local_status: &str,
+    remote_status: &str,
+) -> bool {
+    !connector.supports_statuses()
+        && !local_status.is_empty()
+        && status_manager.is_done(local_status) == task_statuses.last().is_some_and(|closed| closed == remote_status)
+}
+
+/// Before a pulled task is merged: a connector without statuses reports every open issue
+/// with the starting status and every closed one with the final status. Where the local
+/// task (or subtask) already has a status of that kind, it is kept instead of being reset.
+fn keep_local_statuses(connector: &Box<&'static dyn RemoteConnector>, task_statuses: &Vec<String>, remote_task: &mut Task) {
+    if connector.supports_statuses() {
+        return;
+    }
+    let Some(Ok(Some(local_task))) = remote_task.get_id().map(|id| gittask::find_task(&id)) else {
+        return;
+    };
+    let status_manager = StatusManager::new();
+
+    if let (Some(local_status), Some(remote_status)) = (local_task.get_property("status"), remote_task.get_property("status")) {
+        if same_remote_state(connector, &status_manager, task_statuses, local_status, remote_status) {
+            remote_task.set_property("status", local_status);
+        }
+    }
+
+    if let Some(remote_subtasks) = remote_task.get_subtasks().clone() {
+        let subtasks = remote_subtasks.into_iter().map(|mut remote_subtask| {
+            let local_subtask = remote_subtask.get_id().and_then(|id| local_task.get_subtask(&id));
+            if let Some(local_subtask) = local_subtask {
+                if same_remote_state(connector, &status_manager, task_statuses, local_subtask.get_status(), remote_subtask.get_status()) {
+                    remote_subtask.set_status(local_subtask.get_status().to_string());
+                }
+            }
+            remote_subtask
+        }).collect();
+        remote_task.set_subtasks(subtasks);
+    }
 }
 
 fn write_imported_tasks(tasks: Vec<Task>) -> bool {
@@ -1028,7 +1077,8 @@ fn push_task(
         let remote_text = remote_task.get_property("description").unwrap_or(&empty_string);
 
         let mut anything_synced = false;
-        let status_changed = !status_names_match(local_status, remote_status);
+        let status_changed = !status_names_match(local_status, remote_status)
+            && !same_remote_state(connector, status_manager, task_statuses, local_status, remote_status);
         let labels_changed = sync_labels && label_names(local_task.get_labels()) != label_names(remote_task.get_labels());
         let project_changed = match (local_task.get_property("project_id"), remote_task.get_property("project_id")) {
             (Some(local_project), Some(remote_project)) => local_project != remote_project,
@@ -1183,7 +1233,8 @@ fn sync_local_subtasks(
             let unchanged = remote_subtasks.iter().any(|remote| {
                 remote.get_id().as_deref() == Some(local_id.as_str())
                     && remote.get_name() == subtask.get_name()
-                    && status_names_match(remote.get_status(), subtask.get_status())
+                    && (status_names_match(remote.get_status(), subtask.get_status())
+                        || same_remote_state(connector, status_manager, task_statuses, subtask.get_status(), remote.get_status()))
             });
             if unchanged {
                 continue;
@@ -1995,6 +2046,7 @@ mod tests {
         subtask_updates: std::sync::Mutex<Vec<String>>,
         labels_supported: std::sync::atomic::AtomicBool,
         custom_properties_supported: std::sync::atomic::AtomicBool,
+        statuses_supported: std::sync::atomic::AtomicBool,
         failing_subtask: std::sync::Mutex<Option<String>>,
         created_subtasks: std::sync::Mutex<Vec<Subtask>>,
         reject_subtask_updates: std::sync::atomic::AtomicBool,
@@ -2016,6 +2068,7 @@ mod tests {
                 subtask_updates: std::sync::Mutex::new(vec![]),
                 labels_supported: std::sync::atomic::AtomicBool::new(true),
                 custom_properties_supported: std::sync::atomic::AtomicBool::new(true),
+                statuses_supported: std::sync::atomic::AtomicBool::new(true),
                 failing_subtask: std::sync::Mutex::new(None),
                 created_subtasks: std::sync::Mutex::new(vec![]),
                 reject_subtask_updates: std::sync::atomic::AtomicBool::new(false),
@@ -2070,6 +2123,7 @@ mod tests {
         fn supports_subtasks(&self) -> bool { true }
         fn supports_labels(&self) -> bool { self.labels_supported.load(std::sync::atomic::Ordering::SeqCst) }
         fn supports_custom_properties(&self) -> bool { self.custom_properties_supported.load(std::sync::atomic::Ordering::SeqCst) }
+        fn supports_statuses(&self) -> bool { self.statuses_supported.load(std::sync::atomic::Ordering::SeqCst) }
         fn list_remote_subtasks(&self, _: &String, _: &String, _: &String, _: &Vec<String>) -> Result<Vec<Subtask>, String> { Ok(self.created_subtasks.lock().unwrap().clone()) }
         fn create_remote_subtask(&self, _: &String, _: &String, _: &String, subtask: &Subtask, _: bool) -> Result<String, String> {
             if self.failing_subtask.lock().unwrap().as_deref() == Some(subtask.get_name()) {
@@ -2325,6 +2379,118 @@ mod tests {
         assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, true, &vec!["OPEN".to_string(), "CLOSED".to_string()]));
 
         assert_eq!(tasks_ref_target(&_repo), before, "nothing changed, so nothing must be written");
+    }
+
+    /// A local task with a subtask, and a connector serving the same task as the remote
+    /// reports it: `remote_status` for the task and `remote_subtask_status` for the subtask.
+    fn open_closed_fixture(local_status: &str, remote_status: &str, remote_subtask_status: &str, statuses_supported: bool) -> (String, &'static FakeConnector) {
+        let mut local = gittask::Task::new("Same".to_string(), "same".to_string(), local_status.to_string()).unwrap();
+        local.add_subtask(Some("5".to_string()), "Child".to_string(), local_status.to_string(), HashMap::new()).unwrap();
+        local.set_comments(vec![]);
+        local.set_labels(vec![]);
+        let local = gittask::create_task(local).unwrap();
+        let mut remote = local.clone();
+        remote.set_property("status", remote_status);
+        let fake = FakeConnector::leaked_with_lookup(2, Ok(Some(remote)));
+        fake.statuses_supported.store(statuses_supported, std::sync::atomic::Ordering::SeqCst);
+        let remote_subtask = Subtask::new(Some("5".to_string()), "Child".to_string(), remote_subtask_status.to_string(), HashMap::new());
+        *fake.created_subtasks.lock().unwrap() = vec![remote_subtask];
+        (local.get_id().unwrap(), fake)
+    }
+
+    fn statuses_of(id: &str) -> (String, String) {
+        let task = gittask::find_task(id).unwrap().unwrap();
+        (task.get_property("status").unwrap().clone(), task.get_subtask("5").unwrap().get_status().to_string())
+    }
+
+    fn open_closed_statuses() -> Vec<String> {
+        vec!["OPEN".to_string(), "IN_PROGRESS".to_string(), "CLOSED".to_string()]
+    }
+
+    #[test]
+    fn test_pull_keeps_an_in_progress_status_when_the_remote_only_knows_open_and_closed() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("IN_PROGRESS", "OPEN", "OPEN", false);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+        let before = tasks_ref_target(&_repo);
+
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &open_closed_statuses()));
+
+        assert_eq!(statuses_of(&id), ("IN_PROGRESS".to_string(), "IN_PROGRESS".to_string()), "an open issue must not reset a local status that is not done");
+        assert_eq!(tasks_ref_target(&_repo), before, "nothing changed, so nothing must be written");
+    }
+
+    #[test]
+    fn test_pull_closes_an_in_progress_task_that_was_closed_on_the_remote() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("IN_PROGRESS", "CLOSED", "CLOSED", false);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &open_closed_statuses()));
+
+        assert_eq!(statuses_of(&id), ("CLOSED".to_string(), "CLOSED".to_string()));
+    }
+
+    #[test]
+    fn test_pull_reopens_a_closed_task_that_was_reopened_on_the_remote() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("CLOSED", "OPEN", "OPEN", false);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &open_closed_statuses()));
+
+        assert_eq!(statuses_of(&id), ("OPEN".to_string(), "OPEN".to_string()));
+    }
+
+    #[test]
+    fn test_pull_takes_the_remote_status_when_the_remote_has_statuses() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("IN_PROGRESS", "OPEN", "OPEN", true);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+
+        assert!(pull_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &open_closed_statuses()));
+
+        assert_eq!(statuses_of(&id), ("OPEN".to_string(), "OPEN".to_string()), "a real remote status still wins");
+    }
+
+    #[test]
+    fn test_pull_targets_keeps_an_in_progress_status_when_the_remote_only_knows_open_and_closed() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("IN_PROGRESS", "OPEN", "OPEN", false);
+        let mut remote = gittask::find_task(&id).unwrap().unwrap();
+        remote.set_property("status", "OPEN");
+        remote.set_property("name", "Renamed remotely");
+        *fake.remote_tasks.lock().unwrap() = HashMap::from([("r".to_string(), vec![remote])]);
+        let targets: Vec<RemoteTarget> = vec![(Box::new(fake), "u".to_string(), "r".to_string())];
+
+        assert!(pull_targets(targets, None, &RemoteTaskState::All, &open_closed_statuses(), false, false, false));
+
+        assert_eq!(statuses_of(&id), ("IN_PROGRESS".to_string(), "IN_PROGRESS".to_string()));
+        assert_eq!(gittask::find_task(&id).unwrap().unwrap().get_property("name").unwrap(), "Renamed remotely", "the rest of the task must still be pulled");
+    }
+
+    #[test]
+    fn test_push_does_not_resend_an_in_progress_task_when_the_remote_only_knows_open_and_closed() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("IN_PROGRESS", "OPEN", "OPEN", false);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+
+        assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &StatusManager::new(), &open_closed_statuses(), true));
+
+        assert!(fake.updates().is_empty(), "IN_PROGRESS is in sync with an open issue");
+        assert!(fake.subtask_updates.lock().unwrap().is_empty(), "the same goes for subtasks");
+    }
+
+    #[test]
+    fn test_push_still_closes_a_task_when_the_remote_only_knows_open_and_closed() {
+        let _repo = gittask::testing::TestRepo::new();
+        let (id, fake) = open_closed_fixture("CLOSED", "OPEN", "OPEN", false);
+        let connector: Box<&'static dyn RemoteConnector> = Box::new(fake);
+
+        assert!(push_task(&connector, &"u".to_string(), &"r".to_string(), &id, false, false, false, &StatusManager::new(), &open_closed_statuses(), true));
+
+        assert_eq!(fake.updates().len(), 1, "closing a task locally must still close the issue");
+        assert_eq!(fake.subtask_updates.lock().unwrap().len(), 1, "and its subtask");
     }
 
     #[test]

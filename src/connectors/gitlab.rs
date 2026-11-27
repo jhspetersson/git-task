@@ -58,6 +58,10 @@ impl RemoteConnector for GitlabRemoteConnector {
         "gitlab"
     }
 
+    fn supports_statuses(&self) -> bool {
+        false
+    }
+
     fn get_config_options(&self) -> Option<Vec<String>> {
         Some(vec!["task.gitlab.url".to_string()])
     }

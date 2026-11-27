@@ -82,6 +82,12 @@ pub trait RemoteConnector {
         true
     }
 
+    /// Whether remote issues have statuses of their own. Without them an issue is only
+    /// open or closed, and every local status of that kind is in sync with it.
+    fn supports_statuses(&self) -> bool {
+        true
+    }
+
     /// The config option holding the custom field mapping (`property=field:type,...`).
     fn fields_config_option(&self) -> Option<String> {
         None
