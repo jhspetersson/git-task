@@ -12,7 +12,7 @@ use jiff::{Timestamp, Zoned};
 use nu_ansi_term::Color::DarkGray;
 use regex::Regex;
 
-use evalexpr::{ContextWithMutableVariables, HashMapContext};
+use evalexpr::{ContextWithMutableVariables, EvalexprError, HashMapContext};
 use gittask::{Comment, Label, Subtask, Task};
 
 use crate::connectors::{get_matching_remote_connectors, status_names_match, RemoteConnector, RemoteTarget, RemoteTaskState, BUILT_IN_PROPERTIES};
@@ -529,16 +529,16 @@ fn task_matches(
     task: &Task,
     statuses: &Option<Vec<String>>,
     keyword: &Option<String>,
-    filter: &Option<String>,
+    filter: &Option<evalexpr::Node>,
     from: &Option<Date>,
     until: &Option<Date>,
     author: &Option<String>,
     prop_manager: &PropertyManager,
-) -> bool {
+) -> Result<bool, String> {
     if let Some(statuses) = statuses {
         match task.get_property("status") {
             Some(task_status) if statuses.contains(task_status) => {},
-            _ => return false,
+            _ => return Ok(false),
         }
     }
 
@@ -546,7 +546,7 @@ fn task_matches(
         let keyword = keyword.as_ref().unwrap().as_str();
         let props = task.get_all_properties();
         if !props.iter().any(|entry| entry.1.contains(keyword)) {
-            return false;
+            return Ok(false);
         }
     }
 
@@ -572,12 +572,15 @@ fn task_matches(
             }
         }
 
-        if let Ok(result) = evalexpr::eval_boolean_with_context(filter, &eval_context) {
-            if !result {
-                return false;
-            }
-        } else {
-            return false;
+        match filter.eval_boolean_with_context(&eval_context) {
+            Ok(true) => {},
+            Ok(false) => return Ok(false),
+            // The expression itself is broken, whatever the task holds.
+            Err(e @ (EvalexprError::WrongOperatorArgumentAmount { .. }
+                | EvalexprError::WrongFunctionArgumentAmount { .. }
+                | EvalexprError::FunctionIdentifierNotFound(_))) => return Err(e.to_string()),
+            // The task lacks a property the filter uses, or holds a value of another type.
+            Err(_) => return Ok(false),
         }
     }
 
@@ -588,7 +591,7 @@ fn task_matches(
             .map(|ts| ts.to_zoned(TimeZone::system()));
         if let Some(created) = created {
             if !created_within(&created, from, until) {
-                return false;
+                return Ok(false);
             }
         }
     }
@@ -597,14 +600,38 @@ fn task_matches(
         match task.get_property("author") {
             Some(task_author) => {
                 if author.as_ref().unwrap().to_lowercase() != task_author.to_lowercase() {
-                    return false;
+                    return Ok(false);
                 }
             },
-            None => return false,
+            None => return Ok(false),
         }
     }
 
-    true
+    Ok(true)
+}
+
+/// Parses a `--filter` expression once, so that a malformed one is reported instead of
+/// silently matching no tasks.
+fn parse_filter(filter: &str) -> Result<evalexpr::Node, String> {
+    if has_single_quote_outside_strings(filter) {
+        return Err(format!("Invalid filter '{filter}': strings must be in double quotes, e.g. status == \"OPEN\""));
+    }
+    evalexpr::build_operator_tree(filter).map_err(|e| format!("Invalid filter '{filter}': {e}"))
+}
+
+fn has_single_quote_outside_strings(filter: &str) -> bool {
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in filter.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '\'' if !in_string => return true,
+            _ => {},
+        }
+    }
+    false
 }
 
 fn created_within(created: &Zoned, from: &Option<Date>, until: &Option<Date>) -> bool {
@@ -1539,6 +1566,12 @@ pub(crate) fn task_list(status: Option<Vec<String>>,
              sort: Option<Vec<String>>,
              limit: Option<usize>,
              no_color: bool) -> bool {
+    let filter_text = filter.unwrap_or_default();
+    let filter = match Some(filter_text.as_str()).filter(|text| !text.is_empty()).map(parse_filter).transpose() {
+        Ok(filter) => filter,
+        Err(e) => return error_message(format!("ERROR: {e}")),
+    };
+
     match gittask::list_tasks() {
         Ok(tasks) => {
             if tasks.is_empty() {
@@ -1556,7 +1589,14 @@ pub(crate) fn task_list(status: Option<Vec<String>>,
                 None => None
             };
 
-            let mut filtered_tasks: Vec<Task> = tasks.into_iter().filter(|task| task_matches(task, &statuses, &keyword, &filter, &from, &until, &author, &prop_manager)).collect();
+            let mut filtered_tasks: Vec<Task> = vec![];
+            for task in tasks {
+                match task_matches(&task, &statuses, &keyword, &filter, &from, &until, &author, &prop_manager) {
+                    Ok(true) => filtered_tasks.push(task),
+                    Ok(false) => {},
+                    Err(e) => return error_message(format!("ERROR: Invalid filter '{filter_text}': {e}")),
+                }
+            }
 
             let sort = match sort {
                 Some(sort) => Some(sort),
@@ -2065,9 +2105,44 @@ mod tests {
         let from = parse_date(Some("2020-01-01".to_string()));
         let prop_manager = PropertyManager::new();
 
-        assert!(!task_matches(&task, &None, &None, &None, &from, &None, &Some("bob".to_string()), &prop_manager), "a bad created value must not switch off the author filter");
-        assert!(task_matches(&task, &None, &None, &None, &from, &None, &Some("alice".to_string()), &prop_manager));
-        assert!(task_matches(&task, &None, &None, &None, &from, &None, &None, &prop_manager), "a bad created value is tolerated by the date filter");
+        assert!(!task_matches(&task, &None, &None, &None, &from, &None, &Some("bob".to_string()), &prop_manager).unwrap(), "a bad created value must not switch off the author filter");
+        assert!(task_matches(&task, &None, &None, &None, &from, &None, &Some("alice".to_string()), &prop_manager).unwrap());
+        assert!(task_matches(&task, &None, &None, &None, &from, &None, &None, &prop_manager).unwrap(), "a bad created value is tolerated by the date filter");
+    }
+
+    #[test]
+    fn test_parse_filter_rejects_malformed_expressions() {
+        for filter in ["status = = (", "status == 'OPEN'", "(priority > 1", ")"] {
+            assert!(parse_filter(filter).is_err(), "{filter:?} must be rejected");
+        }
+        assert!(parse_filter("status == \"OPEN\" && priority > 1").is_ok());
+        assert!(parse_filter("name == \"it's fine\"").is_ok(), "a single quote inside a string is allowed");
+    }
+
+    #[test]
+    fn test_task_list_fails_on_a_malformed_filter() {
+        let _repo = gittask::testing::TestRepo::new();
+        gittask::create_task(gittask::Task::new("Local".to_string(), "".to_string(), "OPEN".to_string()).unwrap()).unwrap();
+
+        assert!(!task_list(None, None, Some("status = = (".to_string()), None, None, None, None, false, None, None, true), "a malformed filter must be an error, not an empty list");
+        assert!(!task_list(None, None, Some("status == \"OPEN\" &&".to_string()), None, None, None, None, false, None, None, true), "a filter that breaks on evaluation must be an error too");
+        assert!(task_list(None, None, Some("status == \"OPEN\"".to_string()), None, None, None, None, false, None, None, true));
+    }
+
+    #[test]
+    fn test_filter_matches_tasks_by_expression() {
+        let _repo = gittask::testing::TestRepo::new();
+        let prop_manager = PropertyManager::new();
+        let task = gittask::create_task(gittask::Task::new("Local".to_string(), "".to_string(), "OPEN".to_string()).unwrap()).unwrap();
+
+        let matching = Some(parse_filter("status == \"OPEN\"").unwrap());
+        assert_eq!(task_matches(&task, &None, &None, &matching, &None, &None, &None, &prop_manager), Ok(true));
+        let other = Some(parse_filter("status == \"CLOSED\"").unwrap());
+        assert_eq!(task_matches(&task, &None, &None, &other, &None, &None, &None, &prop_manager), Ok(false));
+        let unknown_property = Some(parse_filter("priority > 1").unwrap());
+        assert_eq!(task_matches(&task, &None, &None, &unknown_property, &None, &None, &None, &prop_manager), Ok(false), "a task without the property does not match");
+        let dangling_operator = Some(parse_filter("status == \"OPEN\" &&").unwrap());
+        assert!(task_matches(&task, &None, &None, &dangling_operator, &None, &None, &None, &prop_manager).is_err(), "an expression that only fails when evaluated must be reported too");
     }
 
     #[test]

@@ -56,7 +56,7 @@ enum Command {
         /// Limit displayed task count
         #[arg(short, long)]
         limit: Option<usize>,
-        /// Filter by expression, e.g. --filter "status == 'OPEN' && priority > 1"
+        /// Filter by expression, e.g. --filter 'status == "OPEN" && priority > 1'
         #[arg(long)]
         filter: Option<String>,
         /// Disable colors

@@ -6,6 +6,10 @@
 
 - Moved from `chrono` to `jiffy`
 
+### Fixed
+
+- Invalid `--filter` expressions are reported instead of listing nothing
+
 ## [0.3.0] - 2026-10-29
 
 ### Added
