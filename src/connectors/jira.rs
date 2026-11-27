@@ -85,7 +85,7 @@ impl RemoteConnector for JiraRemoteConnector {
                     .find(|field| field.id.as_deref() == Some(mapping.field.as_str()))
                     .and_then(|field| field.name.clone())
                     .unwrap_or_default(),
-                kind: mapping.kind.map(FieldKind::config_name).unwrap_or("string").to_string(),
+                kind: mapping.type_name().unwrap_or_else(|| "string".to_string()),
                 property: mapping.property,
                 id: mapping.field,
             }).collect())
@@ -1129,18 +1129,34 @@ pub(crate) struct FieldMapping {
     property: String,
     field: String,
     kind: Option<FieldKind>,
+    /// A field holding a list of values (`:type[]`), which Jira only takes as an array.
+    multi: bool,
+}
+
+impl FieldMapping {
+    /// The type as written in `task.jira.fields`, `option[]` for a list of options.
+    fn type_name(&self) -> Option<String> {
+        self.kind.map(|kind| format!("{}{}", kind.config_name(), if self.multi { "[]" } else { "" }))
+    }
 }
 
 /// Parses `task.jira.fields`: comma separated `property=field[:type]` entries, for example
-/// `points=customfield_10016:number,team=customfield_10001:option`.
+/// `points=customfield_10016:number,team=customfield_10001:option,tags=customfield_10020:option[]`.
 pub(crate) fn parse_field_mappings(spec: &str) -> Result<Vec<FieldMapping>, String> {
     let mut mappings: Vec<FieldMapping> = vec![];
     for entry in spec.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let invalid = || format!("Invalid Jira field mapping '{entry}': expected property=field[:type]");
         let (property, target) = entry.split_once('=').ok_or_else(invalid)?;
-        let (field, kind) = match target.split_once(':') {
-            Some((field, kind)) => (field.trim(), Some(parse_field_kind(kind.trim(), entry)?)),
-            None => (target.trim(), None),
+        let (field, kind, multi) = match target.split_once(':') {
+            Some((field, kind)) => {
+                let kind = kind.trim();
+                let (kind, multi) = match kind.strip_suffix("[]") {
+                    Some(element) => (element.trim(), true),
+                    None => (kind, false),
+                };
+                (field.trim(), Some(parse_field_kind(kind, entry)?), multi)
+            }
+            None => (target.trim(), None, false),
         };
         let property = property.trim();
         if property.is_empty() || field.is_empty() {
@@ -1155,7 +1171,7 @@ pub(crate) fn parse_field_mappings(spec: &str) -> Result<Vec<FieldMapping>, Stri
         if mappings.iter().any(|m| m.field == field) {
             return Err(format!("Invalid Jira field mapping '{entry}': field '{field}' is mapped twice"));
         }
-        mappings.push(FieldMapping { property: property.to_string(), field: field.to_string(), kind });
+        mappings.push(FieldMapping { property: property.to_string(), field: field.to_string(), kind, multi });
     }
     Ok(mappings)
 }
@@ -1168,7 +1184,7 @@ fn parse_field_kind(kind: &str, entry: &str) -> Result<FieldKind, String> {
         "bool" | "boolean" => Ok(FieldKind::Bool),
         "option" | "select" => Ok(FieldKind::Option),
         "name" | "named" => Ok(FieldKind::Named),
-        _ => Err(format!("Invalid Jira field mapping '{entry}': unknown type '{kind}' (expected string, doc, number, bool, option or name)")),
+        _ => Err(format!("Invalid Jira field mapping '{entry}': unknown type '{kind}' (expected string, doc, number, bool, option or name, with [] for a list)")),
     }
 }
 
@@ -1184,8 +1200,8 @@ fn get_field_mappings() -> Result<Option<Vec<FieldMapping>>, String> {
 /// Serializes mappings in the `task.jira.fields` syntax.
 #[cfg(test)]
 fn format_field_mappings(mappings: &[FieldMapping]) -> String {
-    mappings.iter().map(|m| match m.kind {
-        Some(kind) => format!("{}={}:{}", m.property, m.field, kind.config_name()),
+    mappings.iter().map(|m| match m.type_name() {
+        Some(type_name) => format!("{}={}:{}", m.property, m.field, type_name),
         None => format!("{}={}", m.property, m.field),
     }).collect::<Vec<_>>().join(",")
 }
@@ -1248,11 +1264,12 @@ fn build_field_mappings(catalog: &[jira_v3_openapi::models::FieldDetails], used_
     for field in custom_fields {
         let id = field.id.as_deref().unwrap_or_default();
         let Some(kind) = field.schema.as_deref().and_then(field_kind_from_schema) else { continue };
+        let multi = field.schema.as_deref().is_some_and(|schema| schema.r#type == "array");
         let mut property = property_name(field.name.as_deref().unwrap_or(id));
         if BUILT_IN_PROPERTIES.contains(&property.as_str()) || mappings.iter().any(|m| m.property == property) {
             property = format!("{property}_{}", id.trim_start_matches("customfield_"));
         }
-        mappings.push(FieldMapping { property, field: id.to_string(), kind: Some(kind) });
+        mappings.push(FieldMapping { property, field: id.to_string(), kind: Some(kind), multi });
     }
     if let Some(used) = used_fields {
         mappings.retain(|mapping| used.contains(&mapping.field));
@@ -1338,14 +1355,15 @@ fn infer_field_kind(value: &serde_json::Value) -> Option<FieldKind> {
 
 /// The value written to a Jira field for a local property. The shape follows the type
 /// given in the mapping, else the field's current value, else plain text. An empty
-/// property clears the field; a multi-value field takes a comma separated list.
+/// property clears the field; a multi-value field (one mapped as a list, or holding one)
+/// takes a comma separated list.
 fn custom_field_payload(mapping: &FieldMapping, current: Option<&serde_json::Value>, local: &str) -> Result<serde_json::Value, String> {
     use serde_json::Value;
     if local.trim().is_empty() {
         return Ok(Value::Null);
     }
     let kind = mapping.kind.or_else(|| current.and_then(infer_field_kind)).unwrap_or(FieldKind::Text);
-    if let Some(Value::Array(_)) = current {
+    if mapping.multi || matches!(current, Some(Value::Array(_))) {
         return local.split(',')
             .map(str::trim)
             .filter(|part| !part.is_empty())
@@ -1376,7 +1394,7 @@ fn scalar_payload(mapping: &FieldMapping, kind: FieldKind, local: &str) -> Resul
 }
 
 /// The mapped custom fields to send when creating an issue. Without a current value to
-/// learn the shape from, a mapping needs an explicit type for anything but text.
+/// learn the shape from, a mapping needs an explicit type for anything but a single text.
 fn custom_fields_for_create(properties: &HashMap<String, String>, mappings: &[FieldMapping]) -> Result<Vec<(String, serde_json::Value)>, String> {
     let mut fields = vec![];
     for mapping in mappings {
@@ -1838,9 +1856,9 @@ mod tests {
     fn test_parse_field_mappings() {
         let mappings = parse_field_mappings(" points = customfield_10016:number, team=customfield_10001 ,, due=duedate:text").unwrap();
         assert_eq!(mappings, vec![
-            FieldMapping { property: "points".to_string(), field: "customfield_10016".to_string(), kind: Some(FieldKind::Number) },
-            FieldMapping { property: "team".to_string(), field: "customfield_10001".to_string(), kind: None },
-            FieldMapping { property: "due".to_string(), field: "duedate".to_string(), kind: Some(FieldKind::Text) },
+            FieldMapping { property: "points".to_string(), field: "customfield_10016".to_string(), kind: Some(FieldKind::Number), multi: false },
+            FieldMapping { property: "team".to_string(), field: "customfield_10001".to_string(), kind: None, multi: false },
+            FieldMapping { property: "due".to_string(), field: "duedate".to_string(), kind: Some(FieldKind::Text), multi: false },
         ]);
         assert_eq!(parse_field_mappings("").unwrap(), vec![]);
     }
@@ -1974,7 +1992,7 @@ mod tests {
 
         let mappings = build_field_mappings(&sample_catalog(), Some(&used));
 
-        assert_eq!(format_field_mappings(&mappings), "acceptance_criteria=customfield_10003:doc,fix_versions_custom=customfield_10008:name,flagged=customfield_10002:option,status_10006=customfield_10006:string,story_point_estimate=customfield_10016:number,team=customfield_10001:option,team_10007=customfield_10007:string");
+        assert_eq!(format_field_mappings(&mappings), "acceptance_criteria=customfield_10003:doc,fix_versions_custom=customfield_10008:name[],flagged=customfield_10002:option[],status_10006=customfield_10006:string,story_point_estimate=customfield_10016:number,team=customfield_10001:option,team_10007=customfield_10007:string");
         assert!(mappings.iter().all(|m| m.field != "customfield_10004"), "user fields cannot be written by value and are skipped");
         assert!(mappings.iter().all(|m| m.field != "customfield_10005"), "the rank is noise");
         assert!(mappings.iter().all(|m| m.field != "customfield_10009"), "fields without a value on any issue are skipped");
@@ -1994,8 +2012,28 @@ mod tests {
     fn test_formatted_mappings_parse_back() {
         let mappings = build_field_mappings(&sample_catalog(), Some(&["customfield_10016".to_string(), "customfield_10001".to_string()]));
         assert_eq!(parse_field_mappings(&format_field_mappings(&mappings)).unwrap(), mappings);
-        let untyped = vec![FieldMapping { property: "a".to_string(), field: "customfield_1".to_string(), kind: None }];
+        let untyped = vec![FieldMapping { property: "a".to_string(), field: "customfield_1".to_string(), kind: None, multi: false }];
         assert_eq!(format_field_mappings(&untyped), "a=customfield_1");
+        let everything = build_field_mappings(&sample_catalog(), None);
+        assert_eq!(parse_field_mappings(&format_field_mappings(&everything)).unwrap(), everything, "list types survive saving");
+    }
+
+    #[test]
+    fn test_list_fields_are_sent_as_arrays_without_a_current_value() {
+        let mappings = parse_field_mappings("flagged=customfield_1:option[],tags=customfield_2:string[],versions=customfield_3:name[],team=customfield_4:option").unwrap();
+        let properties = props(&[("flagged", "Impediment"), ("tags", "a, b"), ("versions", "1.0,2.0"), ("team", "Core")]);
+
+        let created: HashMap<String, serde_json::Value> = custom_fields_for_create(&properties, &mappings).unwrap().into_iter().collect();
+
+        assert_eq!(created["customfield_1"], serde_json::json!([{"value": "Impediment"}]), "a single value is still a list");
+        assert_eq!(created["customfield_2"], serde_json::json!(["a", "b"]));
+        assert_eq!(created["customfield_3"], serde_json::json!([{"name": "1.0"}, {"name": "2.0"}]));
+        assert_eq!(created["customfield_4"], serde_json::json!({"value": "Core"}));
+
+        // Jira reports an empty list field as null.
+        let empty = serde_json::Value::Null;
+        assert_eq!(custom_field_payload(&mappings[0], Some(&empty), "Impediment").unwrap(), serde_json::json!([{"value": "Impediment"}]));
+        assert_eq!(custom_field_payload(&mappings[0], Some(&empty), "").unwrap(), serde_json::Value::Null, "an empty property still clears the field");
     }
 
     #[test]

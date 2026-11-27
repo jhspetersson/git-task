@@ -510,7 +510,7 @@ See which custom fields are in use in the project, and pin the mapping so that i
 
     git task config set task.jira.fields "points=customfield_10016:number,team=customfield_10001:option,notes=customfield_10200:doc"
 
-The type says how a value is written when Jira holds no value to learn the shape from (a new issue, or a field that is empty). Supported types: `string` (default), `number`, `bool`, `option` (single or multi select, by option value), `name` (priorities, versions, components, by name) and `doc` (paragraph fields, converted from markdown like the description). Values of select lists and other objects are read as their displayed value; multi-value fields become a comma separated list.
+The type says how a value is written when Jira holds no value to learn the shape from (a new issue, or a field that is empty). Supported types: `string` (default), `number`, `bool`, `option` (single or multi select, by option value), `name` (priorities, versions, components, by name) and `doc` (paragraph fields, converted from markdown like the description). A field holding a list of values (multi select, checkboxes, labels, several versions) takes `[]` after the type, as in `tags=customfield_10020:option[]`. Values of select lists and other objects are read as their displayed value; multi-value fields become a comma separated list.
 
 Fields that cannot be written back by value (users, cascading selects, sprints, the rank) are not discovered. Mapping one by hand as `string` still reads it, but a changed value will be rejected by Jira on push.
 

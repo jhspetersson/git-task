@@ -291,6 +291,37 @@ impl Jira {
             }
         })
     }
+
+    /// A multi-value custom field that can be set when creating a Task in the project, if
+    /// there is one: a multi-select or checkbox field with at least one option, else a
+    /// label field. Returns its id, its name, the values to store and whether they are options.
+    fn multi_value_field(&self, project: &str) -> Option<(String, String, Vec<String>, bool)> {
+        let types = self.get(&format!("/rest/api/3/issue/createmeta/{project}/issuetypes?maxResults=50"));
+        let task_type = types["issueTypes"].as_array()?.iter().find(|t| t["name"] == "Task")?["id"].as_str()?.to_string();
+        let fields = self.get(&format!("/rest/api/3/issue/createmeta/{project}/issuetypes/{task_type}?maxResults=200"));
+        let fields = fields["fields"].as_array()?;
+        let custom_arrays = || fields.iter().filter(|f| f["schema"]["type"] == "array" && f["fieldId"].as_str().is_some_and(|id| id.starts_with("customfield_")));
+        let options = custom_arrays().filter(|f| f["schema"]["items"] == "option").find_map(|f| {
+            let values: Vec<String> = f["allowedValues"].as_array()?.iter().filter_map(|v| v["value"].as_str().map(str::to_string)).take(2).collect();
+            if values.is_empty() {
+                return None;
+            }
+            Some((f["fieldId"].as_str()?.to_string(), f["name"].as_str()?.to_string(), values, true))
+        });
+        options.or_else(|| custom_arrays()
+            .filter(|f| f["schema"]["items"] == "string" && f["schema"]["custom"].as_str().is_some_and(|c| c.ends_with(":labels")))
+            .find_map(|f| Some((f["fieldId"].as_str()?.to_string(), f["name"].as_str()?.to_string(), vec!["ci-a".to_string(), "ci-b".to_string()], false))))
+    }
+
+    /// The values of a multi-value field of an issue, sorted.
+    fn multi_values(&self, key: &str, field_id: &str) -> Vec<String> {
+        let value = self.get(&format!("/rest/api/3/issue/{key}?fields={field_id}"))["fields"][field_id].clone();
+        let mut values: Vec<String> = value.as_array().map(|items| {
+            items.iter().filter_map(|item| item.as_str().or_else(|| item["value"].as_str()).map(str::to_string)).collect()
+        }).unwrap_or_default();
+        values.sort();
+        values
+    }
 }
 
 fn paragraph_doc(text: &str) -> Value {
@@ -1009,6 +1040,70 @@ fn custom_fields_are_discovered_and_synced_as_properties() {
     let created_key = format!("{}-{created_id}", jira.project);
     cleanup.track(&created_key);
     assert_eq!(jira.get(&format!("/rest/api/3/issue/{created_key}?fields={field_id}"))["fields"][&field_id], json!(21.0), "a property set before the first push must be sent on creation");
+}
+
+#[test]
+fn multi_value_custom_fields_are_pushed_as_lists() {
+    let jira = jira_or_skip!();
+    let mut cleanup = Cleanup::new(&jira);
+    let Some((field_id, field_name, values, is_option)) = jira.multi_value_field(&jira.project) else {
+        eprintln!("skipped: project {} has no multi-value custom field on the Task create screen", jira.project);
+        return;
+    };
+    let property = property_name(&field_name);
+    let suffix = unique_suffix();
+    let mut expected = values.clone();
+    expected.sort();
+    let local_value = values.join(", ");
+
+    // Jira itself takes nothing but a list for such a field.
+    let scalar = if is_option { json!({ "value": values[0] }) } else { json!(values[0]) };
+    let response = jira.send(reqwest::Method::POST, "/rest/api/3/issue", Some(json!({ "fields": {
+        "project": { "key": jira.project },
+        "issuetype": { "name": "Task" },
+        "summary": format!("Scalar probe from CI {suffix}"),
+        field_id.clone(): scalar,
+    } })));
+    let status = response.status();
+    let body = response.text().unwrap_or_default();
+    if status.is_success() {
+        if let Some(key) = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["key"].as_str().map(str::to_string)) {
+            cleanup.track(&key);
+        }
+    }
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "Jira must reject a single value for the multi-value field {field_id} ({field_name}): {body}");
+
+    let repo = local_repo(&jira);
+
+    // An existing issue whose field is empty: Jira reports it as null, not as an empty list.
+    let key = jira.create_issue(&jira.project, &format!("Empty multi-value field {suffix}"), "");
+    cleanup.track(&key);
+    jira.wait_for_search(&[key.clone()]);
+    let id = number_of(&key);
+    run(&jira, &repo, &["pull", &id]);
+    run(&jira, &repo, &["set", &id, &property, &local_value]);
+    run(&jira, &repo, &["push", &id]);
+    assert_eq!(jira.multi_values(&key, &field_id), expected, "the list must be written to an empty field");
+
+    let out = run(&jira, &repo, &["push", &id]);
+    assert!(out.contains("Nothing to sync"), "an unchanged list must not be pushed: {out}");
+
+    // A new issue: there is no current value to learn the shape from. It is created after
+    // the pull, so that its local id is not the number of an issue that already exists.
+    let created_title = format!("Created with multi-value field {suffix}");
+    run(&jira, &repo, &["create", &created_title, "Carries a list"]);
+    let local_id = local_task_ids(&repo).into_iter().find(|i| i != &id).expect("the created task id");
+    run(&jira, &repo, &["set", &local_id, &property, &local_value]);
+    run(&jira, &repo, &["push", &local_id]);
+    let created_id = local_task_ids(&repo).into_iter().find(|i| i != &id).expect("the pushed task id");
+    let created_key = format!("{}-{created_id}", jira.project);
+    cleanup.track(&created_key);
+    assert_eq!(jira.multi_values(&created_key, &field_id), expected, "the list must be sent on creation");
+
+    let out = run(&jira, &repo, &["config", "fields", "save"]);
+    assert!(out.contains("task.jira.fields has been set"), "save must write the mapping: {out}");
+    let saved = run(&jira, &repo, &["config", "get", "task.jira.fields"]);
+    assert!(saved.contains(&format!("{property}={field_id}:")) && saved.contains("[]"), "the saved mapping must mark the list field: {saved}");
 }
 
 #[test]
