@@ -576,12 +576,24 @@ fn status_needs_update(local_status: &str, remote_status: &str) -> bool {
     !local_status.is_empty() && !remote_status.is_empty() && !status_names_match(local_status, remote_status)
 }
 
-fn get_status_id_by_name(redmine: &Redmine, name: &str) -> Result<Option<u64>, String> {
+static ISSUE_STATUSES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<IssueStatus>>>> = std::sync::LazyLock::new(Default::default);
+
+fn list_issue_statuses(redmine: &Redmine) -> Result<Vec<IssueStatus>, String> {
+    let cache_key = redmine.redmine_url().to_string();
+    if let Some(statuses) = ISSUE_STATUSES.lock().unwrap().get(&cache_key) {
+        return Ok(statuses.clone());
+    }
     let endpoint = ListIssueStatuses::builder().build().map_err(|e| e.to_string())?;
     let IssueStatusesWrapper { issue_statuses } =
         redmine
             .json_response_body::<_, IssueStatusesWrapper<IssueStatus>>(&endpoint)
             .map_err(|e| e.to_string())?;
+    ISSUE_STATUSES.lock().unwrap().insert(cache_key, issue_statuses.clone());
+    Ok(issue_statuses)
+}
+
+fn get_status_id_by_name(redmine: &Redmine, name: &str) -> Result<Option<u64>, String> {
+    let issue_statuses = list_issue_statuses(redmine)?;
 
     Ok(issue_statuses
         .iter()

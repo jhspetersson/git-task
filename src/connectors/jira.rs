@@ -1235,8 +1235,15 @@ impl FieldKind {
     }
 }
 
+static FIELD_CATALOGS: LazyLock<std::sync::Mutex<HashMap<String, Vec<jira_v3_openapi::models::FieldDetails>>>> = LazyLock::new(Default::default);
+
 async fn fetch_field_catalog(config: &Configuration) -> Result<Vec<jira_v3_openapi::models::FieldDetails>, String> {
-    issue_fields_api::get_fields(config).await.map_err(|e| format!("Could not list Jira fields: {e}"))
+    if let Some(catalog) = FIELD_CATALOGS.lock().unwrap().get(&config.base_path) {
+        return Ok(catalog.clone());
+    }
+    let catalog = issue_fields_api::get_fields(config).await.map_err(|e| format!("Could not list Jira fields: {e}"))?;
+    FIELD_CATALOGS.lock().unwrap().insert(config.base_path.clone(), catalog.clone());
+    Ok(catalog)
 }
 
 /// Discovers a mapping for the custom fields that carry a value on the given issues:
