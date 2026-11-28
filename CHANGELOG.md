@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-28
+
 ### Added
 
 - Jira issue type from the `type` property or `task.jira.issue.type`, instead of always `Task`
