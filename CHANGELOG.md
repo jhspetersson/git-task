@@ -26,7 +26,7 @@
 - More GitHub remote URL forms are recognized, such as URLs with credentials or an SSH port
 - SSH remotes are recognized when the GitLab base URL has a port
 - Jira multi-value custom fields are pushed as lists
-- Jira descriptions that differ only in markdown spelling are no longer re-sent on push
+- Jira descriptions that differ only in Markdown spelling are no longer re-sent on push
 - GitHub pull with `--limit` stops paging once the limit is reached
 - Pull keeps local comments and subtasks that are not on the remote yet
 - Failed GitLab deletions are no longer reported as successful
